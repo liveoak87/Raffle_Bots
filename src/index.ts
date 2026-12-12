@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { connectWheel } from "./wheelApi";
 import { announceWheel, wheelEnabled } from "./wheelTelegram";
+import { prepareWheelVideo, postWheelVideo } from "./wheelReplay";
 import { pruneWheels, raffleWheel, spinInvitedRaffle, wheelById } from "./liveWheel";
 import * as fs from "fs";
 import * as path from "path";
@@ -1665,6 +1666,13 @@ async function main(): Promise<void> {
     await notifyWinnersAndCreator(bot.api, raffle, winners);
   });
 
+  registerHandler("prepare_wheel_video", async (payload) => {
+    prepareWheelVideo((payload as { id: string }).id);
+  });
+  registerHandler("post_wheel_video", async (payload) => {
+    const { id, replyTo } = payload as { id: string; replyTo?: number };
+    await postWheelVideo(bot.api, id, replyTo);
+  });
   registerHandler("announce_wheel", async (payload) => {
     const { id } = payload as { id: string };
     await announceWheel(bot.api, bot.botInfo.username, id);

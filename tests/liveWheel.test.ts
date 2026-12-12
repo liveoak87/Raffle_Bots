@@ -6,6 +6,8 @@ import { newWheel, commitSpin, wheelView, wheelById, spinInvitedRaffle, pruneWhe
 import { createWheelApi, telegramUser } from "../src/wheelApi";
 import { announceWheel, wheelLaunch, wheelStart, watchUrl } from "../src/wheelTelegram";
 import { sendWinnerPost } from "../src/banners";
+import { postWheelVideo, replayScene } from "../src/wheelReplay";
+import { wheelLayout } from "../src/replayRenderer";
 
 vi.mock("../src/banners", async (original) => ({
   ...(await original<typeof import("../src/banners")>()),
@@ -33,6 +35,7 @@ const api = {
     user: { id, first_name: "Member " + id, username: "person" + id, is_bot: false },
   })),
   sendMessage: send,
+  sendVideo: vi.fn(async () => ({ message_id: 345 })),
   sendPhoto: vi.fn(async (chat: number, _image: unknown, opts: { caption: string }) =>
     send(chat, opts.caption, opts),
   ),
@@ -163,6 +166,75 @@ describe("live Telegram wheels", () => {
     expect(await call(id, "state", 2)).toMatchObject({ status: 403 });
     db.setGroupAccessMode(chat, "all_admins");
     expect(await call(id, "state", 2)).toMatchObject({ host: true });
+  });
+
+  it("prepares one replay, then sends an inline silent video only after a successful winner post", async () => {
+    const { id } = newWheel(chat, 42, 1);
+    const video = vi.fn(async () => Buffer.from("encoded"));
+    const jobs = (type: string) => db.getDb().prepare("SELECT payload FROM jobs WHERE type=?").all(type);
+    await call(id, "invite", 1, { title: "Prize <night>", prize: "Dinner", entries: names });
+    await postWheelVideo(api, id, undefined, video);
+    const spin = commitSpin(id);
+    commitSpin(id);
+    expect(jobs("prepare_wheel_video")).toHaveLength(1);
+    expect(jobs("post_wheel_video")).toHaveLength(0);
+    await expect(postWheelVideo(api, id, undefined, video)).rejects.toThrow("Waiting");
+    expect(video).not.toHaveBeenCalled();
+    vi.setSystemTime(spin.reveal_ms!);
+    send.mockRejectedValueOnce(new Error("temporary send failure"));
+    await expect(announceWheel(api, "testbot", id)).rejects.toThrow();
+    expect(jobs("post_wheel_video")).toHaveLength(0);
+    await announceWheel(api, "testbot", id);
+    await announceWheel(api, "testbot", id);
+    expect(jobs("post_wheel_video")).toEqual([{ payload: JSON.stringify({ id, replyTo: 123 }) }]);
+    const saved = replayScene(wheelById(id)!);
+    expect(saved.index).toBe(wheelView(spin, true).target);
+    expect(saved.prize).toBe("Dinner");
+    expect(saved.spinMs).toBe(6500);
+    vi.mocked(api.sendVideo).mockRejectedValueOnce(new Error("network error"));
+    await expect(postWheelVideo(api, id, 123, video)).rejects.toThrow("network error");
+    expect(wheelById(id)?.replay_message_id).toBeNull();
+    await postWheelVideo(api, id, 123, video);
+    await postWheelVideo(api, id, 123, video);
+    expect(api.sendVideo).toHaveBeenCalledTimes(2);
+    expect(api.sendVideo).toHaveBeenLastCalledWith(
+      chat,
+      expect.anything(),
+      expect.objectContaining({
+        caption: expect.stringContaining("Prize &lt;night&gt;"),
+        disable_notification: true,
+        supports_streaming: true,
+        message_thread_id: 42,
+        reply_parameters: { message_id: 123, allow_sending_without_reply: true },
+      }),
+    );
+    expect(wheelById(id)?.replay_message_id).toBe(345);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("sends each respin as a separate video, and falls back to General if the topic closed", async () => {
+    const { id } = newWheel(chat, 22, 1);
+    await call(id, "invite", 1, { entries: names });
+    const first = commitSpin(id);
+    vi.setSystemTime(first.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    const second = await call(id, "respin");
+    if (!("id" in second)) throw Error("missing second round");
+    const spin = commitSpin(second.id);
+    vi.setSystemTime(spin.reveal_ms!);
+    await announceWheel(api, "testbot", spin.id);
+    const video = vi.fn(async () => Buffer.from("encoded"));
+    await postWheelVideo(api, id, 123, video);
+    vi.mocked(api.sendVideo).mockRejectedValueOnce({ description: "TOPIC_CLOSED" });
+    await postWheelVideo(api, spin.id, 123, video);
+    expect(api.sendVideo).toHaveBeenCalledTimes(3);
+    const last = vi.mocked(api.sendVideo).mock.calls.at(-1)?.[2];
+    expect(last?.caption).toContain("Round 2");
+    expect(last).not.toHaveProperty("message_thread_id");
+    expect(last).not.toHaveProperty("reply_parameters");
+    expect(replayScene(spin).entries[0].name).not.toEqual(
+      replayScene(first).entries[replayScene(first).index].name,
+    );
   });
 
   it("shares only the live count, scoped to the round, without the host, repeats or stale viewers", async () => {
@@ -545,6 +617,12 @@ describe("live Telegram wheels", () => {
     expect(spinInvitedRaffle(r.id)).toBe(true);
     expect(spinInvitedRaffle(r.id)).toBe(false);
     const committed = commitSpin(w.id);
+    const scene = replayScene(committed);
+    expect(scene).toMatchObject({ anonymous: true, winnerCount: 2, prize: "A" });
+    expect(JSON.stringify(scene)).not.toContain("userId");
+    const layout = wheelLayout(scene);
+    expect(layout.segments.map((s) => s.length)).toEqual([4 / 6, 1 / 6, 1 / 6]);
+    expect(layout.center).toBeCloseTo([0, 5 / 12, 7 / 12][scene.index]);
     const before = wheelView(committed, false, committed.reveal_ms! - 1);
     expect(JSON.stringify(before)).not.toContain("Member");
     expect(before.entries).toHaveLength(3);
@@ -561,6 +639,7 @@ describe("live Telegram wheels", () => {
     expect(result.winners!.map((o) => o.prize)).toEqual(["A", "B"]);
     await announceWheel(api, "testbot", w.id);
     expect(sendWinnerPost).toHaveBeenCalledOnce();
+    expect(db.getDb().prepare("select * from jobs where type='post_wheel_video'").all()).toHaveLength(1);
     expect(db.getDb().prepare("select * from jobs where type='notify_winners'").all()).toHaveLength(1);
     expect(db.getRaffleById(r.id)?.announced).toBe(1);
   });

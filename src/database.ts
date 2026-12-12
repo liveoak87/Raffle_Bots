@@ -255,6 +255,7 @@ function migrateDatabase(): void {
     prize: "TEXT NOT NULL DEFAULT ''",
     host_name: "TEXT NOT NULL DEFAULT ''",
     pinned: "INTEGER NOT NULL DEFAULT 0",
+    replay_message_id: "INTEGER",
     cancelled_ms: "INTEGER",
     previous_id: "TEXT",
     round: "INTEGER NOT NULL DEFAULT 1",

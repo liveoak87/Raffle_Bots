@@ -17,6 +17,7 @@ export interface Wheel {
   title: string;
   prize: string;
   pinned: number;
+  replay_message_id: number | null;
   cancelled_ms: number | null;
   previous_id: string | null;
   round: number;
@@ -202,6 +203,7 @@ export function commitSpin(id: string, now = Date.now()): Wheel {
       db.markRaffleDrawn(raffle.id);
       enqueueOnce("revoke_referrals", { raffleId: raffle.id });
     }
+    enqueueOnce("prepare_wheel_video", { id });
     enqueueOnce("announce_wheel", { id }, { runAfter, maxAttempts: 10 });
     return wheelById(id)!;
   })();

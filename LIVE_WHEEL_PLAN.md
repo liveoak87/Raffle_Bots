@@ -25,6 +25,10 @@ Under **Draw options**, **Auto-pin invitation** defaults off and **Notify member
 
 The host taps **Spin**. Everyone watching sees the same countdown, spin and winner. Show the winning name clearly, then post the result in the topic. Mention linked winners when enabled. Display unlinked names as plain text. **Replay** shows the same result.
 
+Each live round also gets a playable MP4 in the group immediately after the winner announcement. The video is sent quietly, with sound available in Telegram’s player. The Mini App remains available for interactive replay and host controls. The video uses the saved slice weights, motion, title, prize and winner, including respins. For a multi-winner raffle the spin lands on the first winner and the announcement lists all winners. Anonymous raffles use numbered slices.
+
+The bot prepares the MP4 during the draw in a separate process. A durable upload job runs only after the winner post succeeds. The video can be regenerated after a restart. The Docker image includes FFmpeg and fonts. Local rendering requires a compiled build and FFmpeg with H.264 and AAC available on the path or via `FFMPEG_PATH`.
+
 The wheel starts at about 5.8 turns per second and slows continuously to the selected slice. The pointer clicks as boundaries pass it. The speaker button remembers the device's mute preference. Viewers can tap **Tap for sound** to enable audio on phones that require a gesture.
 
 Everyone on the live wheel sees the number watching while waiting, counting down and spinning. The count includes each active Telegram audience account once per round and excludes the host. The Mini App pauses updates in the background. A viewer drops off the count about 7–10 seconds after their last update. The bot keeps this count in memory and shares no viewer list.

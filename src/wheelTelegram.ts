@@ -125,7 +125,7 @@ function caption(w: Wheel, winner?: string) {
     if (w.host_name) lines.push("", "<i>Hosted by " + plain(w.host_name, 60) + "</i>");
     lines.push(
       "",
-      w.start_ms ? "🎉 Draw complete. Watch the replay below." : "Tap below to watch the draw live.",
+      w.start_ms ? "🎉 Draw complete." : "Tap below to watch the draw live.",
     );
   }
   return lines.join("\n");
@@ -150,7 +150,7 @@ export async function closeInvitation(api: Api, botName: string, w: Wheel) {
   const markup = {
     reply_markup: w.cancelled_ms
       ? { inline_keyboard: [] }
-      : new InlineKeyboard().url("🎡 Replay draw", watchUrl(botName, w.id)),
+      : new InlineKeyboard().url("🎡 Replay in Mini App", watchUrl(botName, w.id)),
   };
   let notice;
   try {
@@ -188,6 +188,7 @@ export async function announceWheel(api: Api, botName: string, id: string) {
   if (!w || w.posted || !w.reveal_ms) return;
   if (Date.now() < w.reveal_ms) throw new Error("Waiting for the reveal");
   const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : undefined;
+  let replyTo: number | undefined;
   if (raffle) {
     if (!raffle.announced) {
       const winners = db.getWinnersForRaffle(raffle.id);
@@ -200,7 +201,6 @@ export async function announceWheel(api: Api, botName: string, id: string) {
       );
       db.markRaffleAnnounced(raffle.id);
     }
-    enqueueOnce("notify_winners", { raffleId: raffle.id });
   } else {
     const winner = roster(w)[JSON.parse(w.outcomes!)[0].index];
     const label = plain(winner.name, 128);
@@ -212,17 +212,21 @@ export async function announceWheel(api: Api, botName: string, id: string) {
           caption: caption(w, mention),
           parse_mode: "HTML",
           ...(thread ? { message_thread_id: thread } : {}),
-          reply_markup: new InlineKeyboard().url("Replay draw", watchUrl(botName, id)),
+          reply_markup: new InlineKeyboard().url("🎡 Open wheel", watchUrl(botName, id)),
         }),
       );
     try {
-      await send(w.thread_id);
+      replyTo = (await send(w.thread_id)).message_id;
     } catch (e) {
       if (!w.thread_id || !(e as { description?: string }).description?.includes("TOPIC_CLOSED")) throw e;
       await send(null);
     }
   }
-  db.getDb().prepare("UPDATE live_wheels SET posted=1 WHERE id=?").run(id);
+  db.getDb().transaction(() => {
+    db.getDb().prepare("UPDATE live_wheels SET posted=1 WHERE id=?").run(id);
+    enqueueOnce("post_wheel_video", { id, replyTo }, { maxAttempts: 3 });
+    if (raffle) enqueueOnce("notify_winners", { raffleId: raffle.id });
+  })();
   const notice = await closeInvitation(api, botName, w);
   if (notice) console.warn(notice);
 }

@@ -31,6 +31,9 @@ function passedPegs(turn, pegs) {
   return whole * pegs.length + lo;
 }
 
+// The bot's MP4 renderer and the live Mini App share exactly the same motion.
+if (typeof module !== "undefined" && module.exports) module.exports = { spinTurns, passedPegs };
+
 function createWheelSound(toggle, unlock) {
   const Context = window.AudioContext || window.webkitAudioContext;
   let audio,

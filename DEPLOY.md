@@ -56,6 +56,10 @@ cd ..
 
 The bot connects out to the Worker's Durable Object over an authenticated WebSocket. Keep the dev origin and bridge secret in a mode 0600 `.wheel.env` on the bot host. The Worker uses the matching `BRIDGE_SECRET`, set via `npx wrangler secret put BRIDGE_SECRET` from `wheel/` during provisioning or rotation. The Worker never needs a bot token. Never copy a session or secret into a release.
 
+Use `WHEEL_ORIGIN=https://raffle-wheel-dev.dundermifflinserver.com` for dev. The original `workers.dev` hostname remains available for older links but can be inaccessible on some networks. Telegram stores the full Web App URL on each private button. After an origin change, reopen the draft using its bot start link to get a fresh button. A new `/wheel` also uses the current address.
+
+If the Telegram loading screen persists, check [dev health](https://raffle-wheel-dev.dundermifflinserver.com/health) on the same network. The initial page request and the authenticated `/api` call are separate Worker invocations. A successful desktop check alone does not establish that a mobile device can reach the page.
+
 The [Main Mini App](https://core.telegram.org/bots/webapps#launching-the-main-mini-app) shortcut is optional. Leave `WHEEL_MAIN_APP=0` for private bot buttons. To switch to direct group launch, configure the dev bot's Main Mini App URL in BotFather to match `WHEEL_ORIGIN`, verify `getMe.has_main_web_app` and then set `WHEEL_MAIN_APP=1` on the bot.
 
 ### 2. Stage a release from the checked dev commit

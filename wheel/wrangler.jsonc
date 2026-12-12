@@ -4,8 +4,9 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
+  "routes": [{ "pattern": "raffle-wheel-dev.dundermifflinserver.com", "custom_domain": true }],
   "build": { "command": "node build.mjs", "watch_dir": "./public" },
-  "assets": { "directory": "./dist", "run_worker_first": ["/api", "/bridge", "/health"] },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/", "/api", "/bridge", "/health"] },
   "vars": { "BOT": "rafflebetabot" },
   "durable_objects": { "bindings": [{ "name": "CONNECTIONS", "class_name": "BotConnection" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotConnection"] }]

@@ -49,6 +49,9 @@ export class BotConnection extends DurableObject {
 export default {
   async fetch(request, env) {
     const { pathname, origin } = new URL(request.url);
+    // Include the initial navigation in Worker metrics even if the WebView
+    // never runs JavaScript. The fragment with Telegram auth stays client-side.
+    if (pathname === "/") return env.ASSETS.fetch(request);
     const conn = env.CONNECTIONS.getByName(env.BOT);
     const json = (data, status) =>
       Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });

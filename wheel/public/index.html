@@ -6,8 +6,6 @@
     <meta name="color-scheme" content="light dark" />
     <title>Wheel draw · Red Beard</title>
     <link rel="stylesheet" href="/style.css" />
-    <script src="https://telegram.org/js/telegram-web-app.js?65"></script>
-    <script src="/app.js" defer></script>
   </head>
   <body>
     <svg width="0" height="0" class="defs" aria-hidden="true">
@@ -50,6 +48,7 @@
             <p id="detail"></p>
           </div>
           <ol id="prizes" hidden></ol>
+          <button id="retry" class="primary" hidden>Retry</button>
           <a id="telegram" class="primary" href="https://t.me/rafflebetabot?start=manage" hidden
             >Open dev bot</a
           >
@@ -96,5 +95,7 @@
       </div>
       <p id="connection" role="status" hidden></p>
     </main>
+    <script src="/launch.js"></script>
+    <script src="/app.js"></script>
   </body>
 </html>

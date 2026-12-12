@@ -44,7 +44,8 @@ The dev bot runs from a versioned Docker image. The old source directory on the 
 ```bash
 test "$(git branch --show-current)" = dev
 npm run typecheck && npm test
-node --check wheel/public/app.js
+node --check wheel/public/app.js && node --check wheel/public/launch.js
+node wheel/build.mjs
 cd wheel
 npx wrangler whoami
 npx wrangler types
@@ -62,7 +63,7 @@ The [Main Mini App](https://core.telegram.org/bots/webapps#launching-the-main-mi
 ```bash
 set -eo pipefail
 tag=$(git rev-parse --short=12 HEAD)
-git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/relay.js wheel/wrangler.jsonc |
+git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/build.mjs wheel/relay.js wheel/wrangler.jsonc |
   ssh unraid-cf "set -e; cd /mnt/user/appdata/raffle-bot-dev; mkdir -p releases; mkdir releases/$tag; cd releases/$tag; tar -xf -; docker build -t raffle-wheel-dev:$tag ."
 ```
 

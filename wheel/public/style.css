@@ -266,7 +266,7 @@ canvas {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-#telegram {
+#telegram, #retry {
   margin-top: 20px;
 }
 .panel {

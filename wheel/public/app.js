@@ -1,13 +1,7 @@
 "use strict";
 const $ = (selector) => document.querySelector(selector);
-const tg = window.Telegram?.WebApp;
 const params = new URLSearchParams(location.search);
-const id = (
-  params.get("wheel") ||
-  tg?.initDataUnsafe?.start_param ||
-  params.get("tgWebAppStartParam") ||
-  ""
-).replace(/^wheel_/, "");
+let id, initData;
 const input = $("#input");
 const canvas = $("#wheel");
 const action = $("#action");
@@ -19,6 +13,7 @@ const editing = () => state?.phase === "draft" && !state.raffle;
 const entries = () => (editing() ? draft : state?.entries || []);
 const destination = () => [state.group, state.topic].filter(Boolean).join(" · ");
 const haptic = () => {
+  const tg = window.Telegram?.WebApp;
   if (tg?.isVersionAtLeast("6.1")) tg.HapticFeedback.selectionChanged();
 };
 let draft = [],
@@ -64,8 +59,8 @@ async function request(action, body = {}) {
   const response = await fetch("/api", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, id, initData: tg.initData, ...body }),
-    signal: AbortSignal.timeout(29000),
+    body: JSON.stringify({ action, id, initData, ...body }),
+    signal: window.AbortSignal?.timeout?.(29000),
   });
   const data = await response.json();
   if (!response.ok)
@@ -80,6 +75,7 @@ async function request(action, body = {}) {
 
 function paintWheel(rows) {
   const ctx = canvas.getContext("2d");
+  if (!ctx) return;
   const items = rows.length ? rows : Array(12).fill({ name: "", weight: 1 });
   const total = items.reduce((n, e) => n + (e.weight || 1), 0);
   const count = items.length;
@@ -342,6 +338,7 @@ function controls() {
 
 function view(next) {
   if (next.now < lastVersion) return;
+  wheelLaunch.finish();
   state = next;
   $("#title").textContent = state.title;
   $("#place").textContent = destination();
@@ -476,6 +473,7 @@ function schedule(delay) {
   timer = setTimeout(refresh, delay ?? ms);
 }
 function fail(message) {
+  wheelLaunch.finish();
   paused = true;
   clearTimeout(timer);
   cancelAnimationFrame(frame);
@@ -525,20 +523,15 @@ action.onclick = async () => {
   }
 };
 
-function theme() {
-  if (tg?.colorScheme) document.documentElement.style.colorScheme = tg.colorScheme;
-}
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state && !editing()) refresh();
 });
+wheelLaunch.session.then((raw) => {
+  // Preserve Telegram's encoded string exactly for server-side HMAC validation.
+  initData = raw;
+  id = (params.get("wheel") || new URLSearchParams(raw || "").get("start_param") ||
+    params.get("tgWebAppStartParam") || "").replace(/^wheel_/, "");
+  if (initData && id) refresh();
+  else fail("Use /wheel in your group to start a draw, or tap the group’s invitation to watch.");
+});
 paintWheel([]);
-if (tg?.initData && id) {
-  theme();
-  tg.onEvent("themeChanged", theme);
-  tg.ready();
-  tg.expand();
-  refresh();
-} else {
-  tg?.ready();
-  fail("Use /wheel in your group to start a draw, or tap the group’s invitation to watch.");
-}

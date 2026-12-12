@@ -44,7 +44,7 @@ The dev bot runs from a versioned Docker image. The old source directory on the 
 ```bash
 test "$(git branch --show-current)" = dev
 npm run typecheck && npm test
-node --check wheel/public/app.js && node --check wheel/public/launch.js
+node --check wheel/public/app.js && node --check wheel/public/launch.js && node --check wheel/public/spin.js
 node wheel/build.mjs
 cd wheel
 npx wrangler whoami
@@ -60,7 +60,7 @@ Use `WHEEL_ORIGIN=https://raffle-wheel-dev.dundermifflinserver.com` for dev. The
 
 If the Telegram loading screen persists, check [dev health](https://raffle-wheel-dev.dundermifflinserver.com/health) on the same network. The initial page request and the authenticated `/api` call are separate Worker invocations. A successful desktop check alone does not establish that a mobile device can reach the page.
 
-The [Main Mini App](https://core.telegram.org/bots/webapps#launching-the-main-mini-app) shortcut is optional. Leave `WHEEL_MAIN_APP=0` for private bot buttons. To switch to direct group launch, configure the dev bot's Main Mini App URL in BotFather to match `WHEEL_ORIGIN`, verify `getMe.has_main_web_app` and then set `WHEEL_MAIN_APP=1` on the bot.
+Dev uses `WHEEL_MAIN_APP=1` for [direct group launches](https://core.telegram.org/bots/webapps#launching-the-main-mini-app). The Main Mini App URL in BotFather must match `WHEEL_ORIGIN`, and `getMe.has_main_web_app` should be true. A bot without a configured Main Mini App can use `WHEEL_MAIN_APP=0` for private bot buttons.
 
 ### 2. Stage a release from the checked dev commit
 

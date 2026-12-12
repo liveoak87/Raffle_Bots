@@ -22,6 +22,7 @@ function sign(userId: number, now = Date.now()) {
 }
 
 const send = vi.fn(async (..._args: unknown[]) => ({ message_id: 123 }));
+const pinMessage = vi.fn(async (..._args: unknown[]) => true);
 const status = new Map<number, string>();
 const api = {
   getChatMember: vi.fn(async (_chat: number, id: number) => ({
@@ -29,6 +30,7 @@ const api = {
     user: { id, first_name: "Member " + id, username: "person" + id, is_bot: false },
   })),
   sendMessage: send,
+  pinChatMessage: pinMessage,
   editMessageReplyMarkup: vi.fn(async () => true),
 } as unknown as Api;
 let handle: ReturnType<typeof createWheelApi>;
@@ -134,7 +136,7 @@ describe("live Telegram wheels", () => {
 
   it("limits drafts and controls to authorized hosts and viewing to the group", async () => {
     const { id } = newWheel(chat, null, 1);
-    for (const action of ["state", "search", "invite", "spin"])
+    for (const action of ["state", "search", "import", "invite", "spin"])
       expect(await call(id, action, 2)).toMatchObject({ status: 403 });
     expect(await call(id, "invite", 1, { entries: names })).toMatchObject({ phase: "waiting" });
     expect(await call(id, "state", 2)).toMatchObject({ host: false, phase: "waiting" });
@@ -153,6 +155,78 @@ describe("live Telegram wheels", () => {
     expect(await call(id, "state", 2)).toMatchObject({ status: 403 });
     db.setGroupAccessMode(chat, "all_admins");
     expect(await call(id, "state", 2)).toMatchObject({ host: true });
+  });
+
+  it("imports only the five newest eligible lists in this group and preserves linked accounts", async () => {
+    const first = raffle();
+    const recent = Array.from({ length: 5 }, (_, index) =>
+      raffle({ title: "Draw " + index, thread_id: 100 + index }),
+    );
+    const hidden = raffle({ anonymous: 1 });
+    const other = raffle({ chat_id: chat - 1 });
+    const newest = recent[4];
+    db.addEntry(newest.id, 4, "person4", "Member 4");
+    db.getDb()
+      .prepare("UPDATE raffle_entries SET user_display_name='New Name' WHERE raffle_id=? AND user_id=2")
+      .run(newest.id);
+    db.markRaffleDrawn(newest.id);
+    const { id } = newWheel(chat, null, 1);
+    const list = await call(id, "import");
+    if (!("sources" in list) || !list.sources) throw Error("missing sources");
+    const ids = list.sources.map((r) => r.id);
+    expect(ids).toEqual(recent.map((r) => r.id).reverse());
+    expect(list.sources[0].participants).toBe(3);
+    for (const bad of [other.id, hidden.id, first.id]) {
+      expect(await call(id, "import", 1, { sources: [newest.id, bad] })).toMatchObject({ status: 400 });
+    }
+    const imported = await call(id, "import", 1, { sources: ids.reverse() });
+    if (!("matches" in imported) || !imported.matches) throw Error("missing participants");
+    expect(imported.matches).toHaveLength(3);
+    expect(imported.matches).toContainEqual({
+      name: "New Name",
+      username: "person2",
+      ticket: expect.any(String),
+    });
+    expect(JSON.stringify(imported)).not.toContain("userId");
+    expect(send).not.toHaveBeenCalled();
+    const search = await call(id, "search", 1, { query: "person2" });
+    if (!("matches" in search)) throw Error("missing search result");
+    expect(search.matches[0].ticket).toBe(imported.matches.find((m) => m.username === "person2")!.ticket);
+    const next = await call(id, "invite", 1, { entries: imported.matches, verify: true });
+    expect(next).toMatchObject({ phase: "waiting" });
+    expect(JSON.parse(wheelById(id)!.roster)).toContainEqual({ userId: 2, name: "New Name", weight: 1 });
+    expect(await call(id, "import")).toMatchObject({ status: 400 });
+    expect(await call(newWheel(chat, null, 1, recent[0].id).id, "import")).toMatchObject({ status: 400 });
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])("applies pin=%s and notify=%s to the invitation once", async (pin, notify) => {
+    const { id } = newWheel(chat, 42, 1);
+    const options = { entries: names, pin, notify };
+    await call(id, "invite", 1, options);
+    await call(id, "invite", 1, options);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][2]).toMatchObject({
+      message_thread_id: 42,
+      disable_notification: pin || !notify,
+    });
+    expect(pinMessage).toHaveBeenCalledTimes(pin ? 1 : 0);
+    if (pin) expect(pinMessage).toHaveBeenCalledWith(chat, 123, { disable_notification: !notify });
+  });
+
+  it("reports pin failure without losing the existing raffle invitation or sending duplicates", async () => {
+    const { id } = newWheel(chat, null, 1, raffle().id);
+    pinMessage.mockRejectedValueOnce(new Error("permission denied"));
+    const response = await call(id, "invite", 1, { pin: true });
+    expect(response).toMatchObject({ phase: "waiting", notice: expect.stringContaining("Couldn’t pin") });
+    expect(await call(id, "invite", 1, { pin: true })).toMatchObject({ phase: "waiting" });
+    expect(send).toHaveBeenCalledOnce();
+    expect(pinMessage).toHaveBeenCalledOnce();
+    expect(await call(id, "spin")).toMatchObject({ phase: "spinning" });
   });
 
   it("only offers known members from this group and binds links to their wheel", async () => {

@@ -811,6 +811,17 @@ export function removeEntry(raffleId: number, userId: number): boolean {
   return result.changes > 0;
 }
 
+// Wheel imports are group-scoped, including other topics in the same group.
+// Never expose a hidden list or offer a raffle whose entries have been purged.
+export function getWheelImportSources(chatId: number) {
+  return getDb().prepare(`
+    SELECT r.id, r.title, r.created_at AS created, count(*) AS participants
+    FROM raffles r JOIN raffle_entries e ON e.raffle_id = r.id
+    WHERE r.chat_id = ? AND r.anonymous = 0 AND r.status IN ('open', 'drawn')
+    GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC LIMIT 5
+  `).all(chatId) as Array<{ id: number; title: string; created: string; participants: number }>;
+}
+
 export function getEntriesForRaffle(raffleId: number): RaffleEntry[] {
   return getDb()
     .prepare(

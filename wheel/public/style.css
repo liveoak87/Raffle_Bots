@@ -223,6 +223,7 @@ canvas {
   font-size: clamp(20px, 4vh, 32px);
 }
 .pointer {
+  transform-origin: 90% 50%;
   position: absolute;
   right: -6%;
   top: 44%;
@@ -294,6 +295,74 @@ small {
   font-size: 13px;
   color: var(--muted);
 }
+#sound {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  border-radius: 50%;
+  color: var(--accent);
+  background: var(--soft);
+}
+#sound[aria-pressed="false"] { color: var(--muted) }
+#sound[aria-pressed="false"] #waves, #sound[aria-pressed="true"] #silent { display: none }
+#unlock { font-size: 14px }
+#import {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+#import svg { width: 17px }
+#imported {
+  padding: 0 12px;
+  background: var(--soft);
+  color: var(--green);
+  border-radius: 12px;
+  font-size: 14px;
+}
+#notificationHint { font-size: 13px; padding: 0 0 14px }
+body:has(#picker[open]) { overflow: hidden }
+#picker {
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(85dvh, 720px);
+  border: 0;
+  padding: 10px 18px 18px;
+  border-radius: 22px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 18px 80px #03172a44;
+}
+#picker::backdrop { background: #04112888; backdrop-filter: blur(3px) }
+#picker h2 { font-size: 21px }
+#cancelImport { font-size: 25px; width: 44px; margin-right: -10px; color: var(--muted) }
+#importDesc { margin: 3px 0 6px }
+#selectAll { font-size: 14px }
+#sources { max-height: 44dvh; overflow-y: auto }
+.source { padding: 12px 2px; border-top: 1px solid var(--edge); cursor: pointer; gap: 12px }
+.source input {
+  flex: none;
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-content: center;
+  border-radius: 7px;
+  background: var(--soft);
+  border: 1px solid var(--muted);
+}
+.source input:checked { background: #0974cc; border-color: #0974cc }
+.source input:before { display: none }
+.source input:checked:after {
+  content: "";
+  width: 5px;
+  height: 11px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.source .name span { margin-top: 3px }
+#importStatus:not(:empty) { margin: 12px 0 }
+#confirmImport { margin-top: 10px }
 .search {
   background: var(--soft);
   color: var(--muted);
@@ -329,8 +398,8 @@ textarea:focus-visible {
   font-weight: 400;
   color: var(--muted);
   min-width: 36px;
-  margin-right: -8px;
 }
+#clear { margin-right: -8px }
 #results {
   background: var(--bg);
   padding: 4px 10px;

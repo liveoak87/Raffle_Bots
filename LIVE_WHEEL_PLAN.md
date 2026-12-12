@@ -6,6 +6,7 @@ The group owner or an [authorized admin](src/access.ts) sends `/wheel` in the cu
 
 - **Search or paste names.** Type a name or @username to see group matches. Tap a member to add them and link their Telegram account. Keep the field ready for the next person.
 - **Add names as written.** Type a single name or paste a list, one per line. Show how many will be added. A name can stay on the wheel without an account. Tap **Link** beside it to pick the right person later.
+- **Import from recent raffles.** Choose any of the five newest open or drawn raffles with visible entries from this group. Select several or tap **Select all**. Each Telegram account gets a single linked spot on the custom wheel. The newest display name wins. Already linked accounts are skipped. Pasted names stay independent until linked. **Undo** removes only the last import.
 - **Use an existing raffle.** Choose **Draw**, select the open raffle and tap **Draw live**. The bot reuses the entries, account links, odds and prizes. After the invitation goes out, the timer, the last available entry or a manual draw can also start the spin. The wheel lands on the first winner and lists any remaining prize winners at the reveal.
 
 ## 2. Preview and invite
@@ -16,15 +17,19 @@ For custom wheels, keep **Draw options** collapsed. Suggest **Tag linked winners
 
 **Invite group** posts a **Watch live draw** button in the selected topic. The host can see exactly where the invitation will go. Viewers see the wheel and a waiting message. They never see editing controls.
 
+Under **Draw options**, **Auto-pin invitation** defaults off and **Notify members** defaults on. Both custom and existing raffle draws support these switches. When pinning, the bot posts quietly and requests the notification on the pin. Turning notifications off makes the invitation quiet and suppresses any pin alert. A pin failure leaves the invitation usable and shows a warning to the host.
+
 ## 3. Spin and announce
 
 The host taps **Spin**. Everyone watching sees the same countdown, spin and winner. Show the winning name clearly, then post the result in the topic. Mention linked winners when enabled. Display unlinked names as plain text. **Replay** shows the same result.
+
+The wheel starts at about 5.8 turns per second and slows continuously to the selected slice. The pointer clicks as boundaries pass it. The speaker button remembers the device's mute preference. Viewers can tap **Tap for sound** to enable audio on phones that require a gesture.
 
 ## Behind the scenes
 
 - [Group search](https://core.telegram.org/method/channels.getParticipants) uses the dev bot's own Telegram session. If no group matches are available, the bot checks non-anonymous raffle entrants from that group against current membership and labels these results separately.
 - The custom editor accepts 2–500 entries. Before inviting, edits live in the open Mini App. Inviting locks the custom list. Reopening the invitation restores the saved wheel.
-- Dev uses a private launch button. The group watch link opens the bot, where members tap **Watch live draw**. See [deployment notes](DEPLOY.md#deploy-to-dev) for direct launch support.
+- In dev, the host opens setup privately. The group watch and replay buttons open the Main Mini App directly. See [deployment notes](DEPLOY.md#deploy-to-dev).
 - Validate the [Mini App session](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) and enforce group permissions on the server. Preserve existing raffle privacy and eligibility rules.
 - Save one outcome and a shared timeline for the [live session](https://core.telegram.org/bots/webapps#direct-link-mini-apps). Reconnects and replays reuse it. Hold posts and DMs until the reveal. Use [account IDs](src/helpers.ts#L136) for mentions.
 

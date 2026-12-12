@@ -92,7 +92,7 @@ export async function wheelStart(ctx: Context, id: string) {
   });
 }
 
-export async function postInvitation(api: Api, botName: string, w: Wheel) {
+export async function postInvitation(api: Api, botName: string, w: Wheel, silent = false) {
   const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : null;
   const title = raffle ? escapeHtml(raffle.title) : "Live wheel draw";
   const subtitle = raffle ? "Watch the raffle draw live." : roster(w).length + " names on the wheel.";
@@ -101,6 +101,7 @@ export async function postInvitation(api: Api, botName: string, w: Wheel) {
     "🎡 <b>" + title + "</b>\n\n" + subtitle + " Tap below to join the audience.",
     {
       parse_mode: "HTML",
+      disable_notification: silent,
       ...(w.thread_id ? { message_thread_id: w.thread_id } : {}),
       reply_markup: new InlineKeyboard().url("🎡 Watch live draw", watchUrl(botName, w.id)),
     },

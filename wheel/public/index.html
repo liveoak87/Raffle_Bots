@@ -31,6 +31,13 @@
           </div>
         </div>
         <b id="phase" hidden></b>
+        <button id="sound" hidden aria-label="Wheel sound" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 9h4l5-5v16l-5-5H3z" />
+            <path id="waves" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+            <path id="silent" d="m16 9 6 6m0-6-6 6" />
+          </svg>
+        </button>
       </header>
       <div class="layout">
         <section class="stage">
@@ -47,6 +54,7 @@
             <h2 id="headline">Opening wheel…</h2>
             <p id="detail"></p>
           </div>
+          <button id="unlock" hidden>Tap for sound</button>
           <ol id="prizes" hidden></ol>
           <button id="retry" class="primary" hidden>Retry</button>
           <a id="telegram" class="primary" href="https://t.me/rafflebetabot?start=manage" hidden
@@ -76,6 +84,15 @@
               <button id="clear" aria-label="Clear search" hidden>×</button>
             </div>
             <div id="results" aria-live="polite" hidden></div>
+            <button id="import" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+              </svg>
+              Import from recent raffles
+            </button>
+            <div class="row" id="imported" role="status" hidden>
+              <span></span><button id="undoImport">Undo</button>
+            </div>
           </div>
           <div id="list"></div>
           <div class="row" id="removed" role="status" hidden>
@@ -83,8 +100,13 @@
           </div>
           <details hidden>
             <summary>Draw options</summary>
-            <label>Tag linked winners<input type="checkbox" id="tag" checked /></label>
-            <label>Require verified members<input type="checkbox" id="verify" /></label>
+            <div id="customOptions">
+              <label>Tag linked winners<input type="checkbox" id="tag" checked /></label>
+              <label>Require verified members<input type="checkbox" id="verify" /></label>
+            </div>
+            <label>Auto-pin invitation<input type="checkbox" id="pin" /></label>
+            <label>Notify members<input type="checkbox" id="notify" checked /></label>
+            <p id="notificationHint"></p>
           </details>
           <div id="actions" hidden>
             <p role="alert" id="error" hidden></p>
@@ -95,7 +117,19 @@
       </div>
       <p id="connection" role="status" hidden></p>
     </main>
+    <dialog id="picker" aria-labelledby="pickerHeading">
+      <div class="row">
+        <h2 id="pickerHeading">Recent raffles</h2>
+        <button id="cancelImport" aria-label="Close">×</button>
+      </div>
+      <p id="importDesc">Choose up to five raffles from this group. Each account is added once.</p>
+      <button id="selectAll" hidden>Select all</button>
+      <div id="sources"></div>
+      <p id="importStatus" role="status"></p>
+      <button id="confirmImport" class="primary" disabled>Import participants</button>
+    </dialog>
     <script src="/launch.js"></script>
+    <script src="/spin.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

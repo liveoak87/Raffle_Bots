@@ -7,6 +7,11 @@ const canvas = $("#wheel");
 const action = $("#action");
 const results = $("#results");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const wheelSound = createWheelSound($("#sound"), $("#unlock"));
+const pointer = $(".pointer");
+let pegs = [],
+  lastPeg = 0,
+  lastFlick = 0;
 const colors = ["#2078be", "#674db6", "#ba4b58", "#097f80", "#405eac", "#a35725", "#217559", "#964a97"];
 const initials = (name) => Array.from(name)[0]?.toUpperCase() || "·";
 const editing = () => state?.phase === "draft" && !state.raffle;
@@ -80,11 +85,13 @@ function paintWheel(rows) {
   const total = items.reduce((n, e) => n + (e.weight || 1), 0);
   const count = items.length;
   centers = [];
+  pegs = [];
   ctx.setTransform(1, 0, 0, 1, 540, 540);
   ctx.clearRect(-540, -540, 1080, 1080);
   let angle = (-Math.PI * (items[0].weight || 1)) / total;
   items.forEach((e, i) => {
     const delta = (2 * Math.PI * (e.weight || 1)) / total;
+    pegs.push((1 - angle / (2 * Math.PI)) % 1);
     centers.push((angle + delta / 2) / (2 * Math.PI));
     ctx.beginPath();
     ctx.moveTo(0, 0);
@@ -122,6 +129,7 @@ function paintWheel(rows) {
     ctx.restore();
     angle += delta;
   });
+  pegs.sort((a, b) => a - b);
   const shade = ctx.createRadialGradient(0, 0, 90, 0, 0, 540);
   shade.addColorStop(0, "#0c183466");
   shade.addColorStop(0.6, "#ffffff05");
@@ -165,6 +173,7 @@ function renderList() {
         row.append(link);
       }
       const del = button("×", "remove", () => {
+        clearImportUndo();
         removed = { entry, i };
         draft.splice(i, 1);
         $("#removed span").textContent = "Removed " + entry.name;
@@ -202,6 +211,7 @@ function add(rows) {
     return;
   }
   const wasLinking = Boolean(linking);
+  clearImportUndo();
   if (linking) {
     // Keep the host's label and attach the chosen Telegram account.
     Object.assign(linking, rows[0], { name: linking.name, accountName: rows[0].name });
@@ -274,6 +284,125 @@ function runSearch() {
   }, 350);
 }
 
+const picker = $("#picker");
+const sources = $("#sources");
+const selectAll = $("#selectAll");
+const confirmImport = $("#confirmImport");
+const importStatus = $("#importStatus");
+let imported = [],
+  pickerVersion = 0;
+
+function clearImportUndo() {
+  imported = [];
+  $("#imported").hidden = true;
+}
+$("#undoImport").onclick = () => {
+  const batch = new Set(imported);
+  draft = draft.filter((row) => !batch.has(row));
+  clearImportUndo();
+  renderList();
+  controls();
+};
+function updateSelection() {
+  const checked = sources.querySelectorAll(":checked").length;
+  selectAll.textContent = checked === sources.children.length ? "Clear selection" : "Select all";
+  confirmImport.disabled = !checked;
+  importStatus.textContent = "";
+}
+selectAll.onclick = () => {
+  const select = !!sources.querySelector("input:not(:checked)");
+  for (const box of sources.querySelectorAll("input")) box.checked = select;
+  updateSelection();
+};
+sources.onchange = updateSelection;
+$("#cancelImport").onclick = () => picker.close();
+picker.onclose = () => {
+  ++pickerVersion;
+};
+$("#import").onclick = async () => {
+  const version = ++pickerVersion;
+  selectAll.disabled = sources.inert = false;
+  selectAll.hidden = true;
+  confirmImport.disabled = true;
+  confirmImport.textContent = "Import participants";
+  sources.replaceChildren();
+  importStatus.textContent = "Loading recent raffles…";
+  picker.showModal();
+  try {
+    const data = await request("import");
+    if (version !== pickerVersion) return;
+    if (!data.sources.length) {
+      importStatus.textContent = "No raffles with visible entries in this group yet.";
+      return;
+    }
+    for (const item of data.sources) {
+      const label = node("label", "source");
+      const check = node("input", "");
+      check.type = "checkbox";
+      check.value = item.id;
+      const title = node("span", "name", item.title);
+      const date = new Date(item.created.replace(" ", "T") + "Z").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+      title.append(
+        node(
+          "span",
+          "",
+          date + " · " + item.participants + (item.participants === 1 ? " person" : " people"),
+        ),
+      );
+      label.append(check, title);
+      sources.append(label);
+    }
+    selectAll.hidden = data.sources.length < 2;
+    updateSelection();
+  } catch (err) {
+    if (version === pickerVersion)
+      importStatus.textContent = err.status ? err.message : "Couldn’t load these raffles.";
+  }
+};
+confirmImport.onclick = async () => {
+  const version = pickerVersion;
+  const ids = [...sources.querySelectorAll(":checked")].map((box) => Number(box.value));
+  confirmImport.disabled = selectAll.disabled = true;
+  sources.inert = true;
+  confirmImport.textContent = "Importing…";
+  try {
+    const { matches } = await request("import", { sources: ids });
+    if (version !== pickerVersion || !picker.open) return;
+    const existing = new Set(draft.map((entry) => entry.ticket).filter(Boolean));
+    const batch = matches.filter((match) => !existing.has(match.ticket));
+    if (!batch.length) {
+      importStatus.textContent = "Everyone from this selection is already on the wheel.";
+      return;
+    }
+    if (batch.length + draft.length > 500) {
+      importStatus.textContent = "This would exceed 500 names. Choose fewer raffles.";
+      return;
+    }
+    draft.push(...batch);
+    imported = batch;
+    removed = null;
+    picker.close();
+    resetSearch();
+    renderList();
+    $("#imported span").textContent =
+      "Added " + batch.length + (batch.length === 1 ? " linked member" : " linked members");
+    $("#imported").hidden = false;
+    haptic();
+  } catch (err) {
+    if (version === pickerVersion)
+      importStatus.textContent = err.status ? err.message : "Import failed. Try again.";
+  } finally {
+    if (version === pickerVersion) {
+      confirmImport.disabled = selectAll.disabled = false;
+      sources.inert = false;
+      confirmImport.textContent = "Import participants";
+    }
+  }
+};
 $("#clear").onclick = () => {
   resetSearch();
   input.focus();
@@ -297,6 +426,7 @@ $("#verify").onchange = () => {
   controls();
 };
 $("#tag").onchange = controls;
+$("#pin").onchange = $("#notify").onchange = controls;
 function controls() {
   const rows = entries();
   const mode = state?.phase;
@@ -304,7 +434,15 @@ function controls() {
   const ready = mode === "waiting";
   const reset = mode === "done" && !replay;
   const edit = editing();
-  $("#editor").hidden = $("details").hidden = !edit;
+  $("#editor").hidden = $("#customOptions").hidden = !edit;
+  $("details").hidden = !(state?.host && invite);
+  $("#import").hidden = !results.hidden;
+  $("#notificationHint").textContent = !$("#notify").checked
+    ? "Post the invitation quietly."
+    : $("#pin").checked
+      ? "Telegram will send a pin notification to the group."
+      : "Use a normal group notification.";
+  wheelSound.show(!state?.host && ["waiting", "spinning"].includes(mode) && !replay);
   $("#removed").hidden = !edit || !removed;
   $("#actions").hidden = !(reset || (state?.host && (invite || ready)));
   const missing = edit && $("#verify").checked ? rows.filter((e) => !e.ticket).length : 0;
@@ -347,7 +485,7 @@ function view(next) {
   $("#phase").hidden = false;
   if (currentPhase !== state.phase) {
     currentPhase = state.phase;
-    note();
+    note(state.notice);
     selected = null;
     $("#phase").textContent = { draft: "Preview", waiting: "Live", spinning: "Live", done: "Result" }[
       state.phase
@@ -391,6 +529,7 @@ function reveal() {
   if (state.phase !== "done") return;
   cancelAnimationFrame(frame);
   frame = null;
+  lastPeg = 0;
   selected = state.winners;
   replay = null;
   $(".hub strong").hidden = true;
@@ -433,14 +572,18 @@ function animate() {
   } else {
     const title = now >= run.reveal ? "Getting the result…" : "Spinning…";
     if ($("#headline").textContent !== title) caption(title, replay ? "Replaying the saved result" : "");
-    // A constant-speed lead-in lets late arrivals catch up before the shared landing.
-    const lead = 3500;
-    const t = Math.max(0, Math.min(1, (elapsed - lead) / (run.reveal - run.start - lead)));
-    let turn = elapsed / 500;
-    if (t > 0 && run.target != null) {
-      const stop = 2.5 + ((0.5 - centers[run.target] + 1) % 1);
-      // Match 2 turns/sec on entry and zero velocity at the pointer.
-      turn = 7 + stop * (3 * t * t - 2 * t * t * t) + 6 * t * (1 - t) * (1 - t);
+    const turn = spinTurns(elapsed / (run.reveal - run.start), centers[run.target]);
+    const peg = passedPegs(turn, pegs);
+    if (peg > lastPeg) {
+      lastPeg = peg;
+      wheelSound.click();
+      if (!reduced.matches && now - lastFlick > 65) {
+        lastFlick = now;
+        pointer.animate?.([{ transform: "rotate(-11deg)" }, { transform: "rotate(0deg)" }], {
+          duration: 65,
+          easing: "ease-out",
+        });
+      }
     }
     if (!reduced.matches) rotate(turn);
   }
@@ -498,6 +641,7 @@ async function refresh() {
 }
 action.onclick = async () => {
   if (pending || !state) return;
+  wheelSound.enable();
   if (state.phase === "done") return playAgain();
   pending = true;
   clearTimeout(timer);
@@ -511,6 +655,10 @@ action.onclick = async () => {
           verify: $("#verify").checked,
         }
       : {};
+    if (state.phase === "draft") {
+      body.pin = $("#pin").checked;
+      body.notify = $("#notify").checked;
+    }
     const next = await request(state.phase === "draft" ? "invite" : "spin", body);
     haptic();
     view(next);
@@ -529,8 +677,12 @@ document.addEventListener("visibilitychange", () => {
 wheelLaunch.session.then((raw) => {
   // Preserve Telegram's encoded string exactly for server-side HMAC validation.
   initData = raw;
-  id = (params.get("wheel") || new URLSearchParams(raw || "").get("start_param") ||
-    params.get("tgWebAppStartParam") || "").replace(/^wheel_/, "");
+  id = (
+    params.get("wheel") ||
+    new URLSearchParams(raw || "").get("start_param") ||
+    params.get("tgWebAppStartParam") ||
+    ""
+  ).replace(/^wheel_/, "");
   if (initData && id) refresh();
   else fail("Use /wheel in your group to start a draw, or tap the group’s invitation to watch.");
 });

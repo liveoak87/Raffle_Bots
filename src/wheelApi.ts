@@ -63,6 +63,9 @@ type WheelRequest = {
   initData: string;
   action: string;
   query?: string;
+  sources?: number[];
+  pin?: boolean;
+  notify?: boolean;
   entries?: { name: string; ticket?: string }[];
   tag?: boolean;
   verify?: boolean;
@@ -88,21 +91,51 @@ export function createWheelApi(api: Api, botName: string, token: string) {
     return true;
   }
 
+  function linkAccounts(w: Wheel, matches: Match[]) {
+    for (const [key, value] of candidates) if (value.until < Date.now()) candidates.delete(key);
+    return matches.map((match) => {
+      const ticket = proof(w, match.userId);
+      candidates.set(ticket, { wheel: w.id, match, until: Date.now() + 3600000 });
+      return { ticket, name: match.name, username: match.username };
+    });
+  }
+
+  function importEntries(w: Wheel, ids?: number[]) {
+    if (w.message_id || w.raffle_id) throw new WheelError("This list is locked.");
+    const sources = db.getWheelImportSources(w.chat_id);
+    if (ids === undefined) return { sources };
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > 5 ||
+      !ids.every((id) => sources.some((source) => source.id === id))
+    ) {
+      throw new WheelError("Choose from the latest raffles in this group.");
+    }
+    const unique = new Map<number, Match>();
+    for (const source of sources) {
+      if (!ids.includes(source.id)) continue;
+      for (const row of db.getEntriesForRaffle(source.id)) {
+        // Most recent display name wins. Referral bonuses belong to the original draw.
+        if (unique.has(row.user_id)) continue;
+        if (unique.size >= 500) throw new WheelError("Over 500 people. Select fewer raffles.");
+        unique.set(row.user_id, {
+          userId: row.user_id,
+          name: cleanName(row.user_display_name),
+          username: row.user_name,
+        });
+      }
+    }
+    return { matches: linkAccounts(w, [...unique.values()]) };
+  }
+
   async function search(w: Wheel, userId: number, query: string) {
     const q = query.trim().replace(/^@/, "").trim();
     if (q.length < 2 || q.length > 80) throw new WheelError("Type at least two letters.");
     if ((lastQuery.get(userId) || 0) + 280 > Date.now()) throw new WheelError("Type a little slower.", 429);
     lastQuery.set(userId, Date.now());
     const { matches, scope } = await findMembers(api, w.chat_id, q);
-    for (const [key, value] of candidates) if (value.until < Date.now()) candidates.delete(key);
-    return {
-      scope,
-      matches: matches.map((match) => {
-        const ticket = proof(w, match.userId);
-        candidates.set(ticket, { wheel: w.id, match, until: Date.now() + 3600000 });
-        return { ticket, name: match.name, username: match.username };
-      }),
-    };
+    return { scope, matches: linkAccounts(w, matches) };
   }
 
   async function invite(w: Wheel, req: WheelRequest, hostId: number) {
@@ -135,14 +168,25 @@ export function createWheelApi(api: Api, botName: string, token: string) {
         w.roster = JSON.stringify(rows);
       }
       let messageId;
+      const pin = req.pin === true;
+      const notify = req.notify !== false;
       try {
-        messageId = await postInvitation(api, botName, w);
+        messageId = await postInvitation(api, botName, w, pin || !notify);
       } catch {
         throw new WheelError("Couldn't post to this topic. Check the bot's permissions and try again.", 502);
       }
       db.getDb()
         .prepare("UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=? WHERE id=?")
         .run(messageId, w.roster, w.tag, w.verify, hostId, w.id);
+      // Save the invitation before pinning. Retrying a failed pin must never
+      // send a second message. Only the pin requests an alert when enabled.
+      if (pin) {
+        try {
+          await api.pinChatMessage(w.chat_id, messageId, { disable_notification: !notify });
+        } catch {
+          return "Invitation posted quietly. Couldn’t pin it. Check the bot’s Pin Messages permission.";
+        }
+      }
     } finally {
       issuing.delete(w.id);
     }
@@ -167,15 +211,18 @@ export function createWheelApi(api: Api, botName: string, token: string) {
       )
         throw new WheelError("You don't have access to this wheel.", 403);
 
+      let notice;
       switch (req.action) {
         case "state":
           break;
+        case "import":
+          return importEntries(w, req.sources);
         case "search":
           if (w.message_id || w.raffle_id || typeof req.query !== "string")
             throw new WheelError("This list is locked.");
           return await search(w, userId, req.query);
         case "invite":
-          await invite(w, req, userId);
+          notice = await invite(w, req, userId);
           break;
         case "spin":
           if (!w.start_ms && w.verify) await verifyRoster(api, w.chat_id, JSON.parse(w.roster));
@@ -184,7 +231,7 @@ export function createWheelApi(api: Api, botName: string, token: string) {
         default:
           throw new WheelError("Unknown action.");
       }
-      return wheelView(wheelById(w.id)!, host);
+      return { ...wheelView(wheelById(w.id)!, host), notice };
     } catch (err) {
       if (err instanceof WheelError) return { status: err.status, error: err.message };
       console.error("Wheel operation failed", (err as Error).name);

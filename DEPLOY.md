@@ -67,7 +67,7 @@ Dev uses `WHEEL_MAIN_APP=1` for [direct group launches](https://core.telegram.or
 ```bash
 set -eo pipefail
 tag=$(git rev-parse --short=12 HEAD)
-git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/build.mjs wheel/relay.js wheel/wrangler.jsonc |
+git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/build.mjs wheel/relay.js wheel/bridgeAuth.mjs wheel/wrangler.jsonc |
   ssh unraid-cf "set -e; cd /mnt/user/appdata/raffle-bot-dev; mkdir -p releases; mkdir releases/$tag; cd releases/$tag; tar -xf -; docker build -t raffle-wheel-dev:$tag ."
 ```
 
@@ -124,7 +124,7 @@ git archive "$release_commit" Dockerfile .dockerignore package.json package-lock
 
 ### 2. Publish the production Mini App
 
-Run from a clean checkout of the same release. The default Worker is dev. Production has a separate hostname, bot username, build directory, secret and Durable Object.
+Run from a clean checkout of the same release. The default Worker is dev. Production has a separate hostname, bot username, build directory, signing key and Durable Object.
 
 ```bash
 cd wheel
@@ -133,7 +133,9 @@ npx wrangler deploy --env production
 cd ..
 ```
 
-Keep the production-only `WHEEL_BRIDGE_SECRET` in the host's mode 0600 `.wheel.env`. Provision the matching Worker secret from `wheel/` with `npx wrangler secret put BRIDGE_SECRET --env production` at setup or rotation. Keep Telegram credentials on the bot server. Set `WHEEL_ORIGIN=https://raffle-wheel.dundermifflinserver.com` and enable `WHEEL_MAIN_APP=1` only after confirming that @UltimateRaffleBot uses that URL in BotFather. Use `0` for private chat launches.
+Production signs each connection on the bot host. Keep the mode 0600 Ed25519 private key in `wheel-session/bridge-private.pem` on that host. At provisioning or rotation, use `openssl pkey -in wheel-session/bridge-private.pem -pubout -outform DER | openssl base64 -A` to obtain the public verification key for `BRIDGE_PUBLIC_KEY` in the production Worker config. Never copy the private key or Telegram credentials to the Worker. Keep the server clock synchronized for the 30-second signature window.
+
+Set `WHEEL_BRIDGE_KEY_FILE=/session/bridge-private.pem` and `WHEEL_ORIGIN=https://raffle-wheel.dundermifflinserver.com` in the host's mode 0600 `.wheel.env`. Enable `WHEEL_MAIN_APP=1` only after confirming that @UltimateRaffleBot uses that URL in BotFather. Use `0` for private chat launches.
 
 ### 3. Start the built image
 
@@ -145,6 +147,7 @@ set -euo pipefail
 umask 077
 cd /mnt/user/appdata/raffle-bot
 test -s .wheel.env
+test -s wheel-session/bridge-private.pem
 test "$(docker inspect --format '{{.State.Running}}' raffle-telegram-api)" = true
 test "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -Ec '^TELEGRAM_API_(ID|HASH)=.+')" = 2
 docker network inspect raffle-telegram-api >/dev/null

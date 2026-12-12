@@ -1,10 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
+import { authorizeBridge } from "./bridgeAuth.mjs";
 
 // One outbound connection per bot. Only the bot owns draw state, Telegram credentials and permissions.
 export class BotConnection extends DurableObject {
   pending = new Map();
 
-  fetch() {
+  async fetch(request) {
+    if (!(await authorizeBridge(request, this.env, this.ctx.storage.kv)))
+      return new Response(null, { status: 403 });
     const [client, server] = Object.values(new WebSocketPair());
     for (const ws of this.ctx.getWebSockets()) ws.close(1000, "Reconnected");
     this.ctx.acceptWebSocket(server);
@@ -56,11 +59,7 @@ export default {
     const json = (data, status) =>
       Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
     if (pathname === "/bridge") {
-      if (
-        request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
-        !env.BRIDGE_SECRET ||
-        request.headers.get("Authorization") !== "Bearer " + env.BRIDGE_SECRET
-      )
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket" || !request.headers.has("Authorization"))
         return json({}, 403);
       return conn.fetch(request);
     }

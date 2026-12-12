@@ -8,7 +8,7 @@ import { enqueueOnce } from "./jobs";
 import { newWheel, roster, wheelById, WheelError, type Wheel } from "./liveWheel";
 
 export function wheelEnabled() {
-  return !!process.env.WHEEL_ORIGIN && !!process.env.WHEEL_BRIDGE_SECRET;
+  return !!process.env.WHEEL_ORIGIN && !!(process.env.WHEEL_BRIDGE_KEY_FILE || process.env.WHEEL_BRIDGE_SECRET);
 }
 
 export function hasMembership(member: Awaited<ReturnType<Api["getChatMember"]>>) {

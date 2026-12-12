@@ -18,7 +18,10 @@
       "routes": [{ "pattern": "raffle-wheel.dundermifflinserver.com", "custom_domain": true }],
       "build": { "command": "node build.mjs production", "watch_dir": "./public" },
       "assets": { "directory": "./dist-prod", "binding": "ASSETS", "run_worker_first": ["/", "/api", "/bridge", "/health"] },
-      "vars": { "BOT": "UltimateRaffleBot" },
+      "vars": {
+        "BOT": "UltimateRaffleBot",
+        "BRIDGE_PUBLIC_KEY": "MCowBQYDK2VwAyEAUkUw/87DjYbqhD8aeYt/hbFhMirhHXiXD3FWcfGVBa0="
+      },
       "durable_objects": { "bindings": [{ "name": "CONNECTIONS", "class_name": "BotConnection" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotConnection"] }]
     }

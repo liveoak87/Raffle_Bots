@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { WebSocket } from "ws";
+import { bridgeAuthorization } from "./wheelBridge";
 import type { Api } from "grammy";
 import * as db from "./database";
 import { getGroupManagementAccess } from "./access";
@@ -346,13 +347,14 @@ export function connectWheel(api: Api, name: string, token: string) {
   if (origin.protocol !== "https:" || origin.username || origin.password)
     throw new Error("Use an HTTPS wheel origin.");
   const handle = createWheelApi(api, name, token);
+  const authorize = bridgeAuthorization(origin.host, process.env.WHEEL_BRIDGE_KEY_FILE, process.env.WHEEL_BRIDGE_SECRET);
   let socket: WebSocket,
     stopped = false,
     delay = 1000;
   let retry: NodeJS.Timeout;
   function connect() {
     const ws = (socket = new WebSocket("wss://" + origin.host + "/bridge", {
-      headers: { Authorization: "Bearer " + process.env.WHEEL_BRIDGE_SECRET },
+      headers: { Authorization: authorize() },
       handshakeTimeout: 12000,
       maxPayload: 800000,
     }));

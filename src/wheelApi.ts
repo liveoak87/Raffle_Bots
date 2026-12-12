@@ -1,0 +1,256 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { WebSocket } from "ws";
+import type { Api } from "grammy";
+import * as db from "./database";
+import { getGroupManagementAccess } from "./access";
+import { commitSpin, wheelById, wheelView, WheelError, type Wheel, type Slice } from "./liveWheel";
+import { findMembers, stopSearch, type Match } from "./wheelMembers";
+import { hasMembership, postInvitation } from "./wheelTelegram";
+
+const rejected = () => new WheelError("Reopen the wheel from Telegram to continue.", 401);
+
+export function telegramUser(token: string, raw: string, now = Date.now()) {
+  if (typeof raw !== "string" || raw.length > 16384) throw rejected();
+  const params = new URLSearchParams(raw);
+  const hash = params.get("hash");
+  if (!hash || !/^[0-9a-f]{64}$/.test(hash) || new Set(params.keys()).size !== params.size) throw rejected();
+  params.delete("hash");
+  params.sort();
+  const body = Array.from(params, ([key, value]) => key + "=" + value).join("\n");
+  const key = createHmac("sha256", "WebAppData").update(token).digest();
+  const signature = createHmac("sha256", key).update(body).digest();
+  const age = now / 1000 - Number(params.get("auth_date"));
+  if (
+    !timingSafeEqual(signature, Buffer.from(hash, "hex")) ||
+    !Number.isFinite(age) ||
+    age < -60 ||
+    age > 14400
+  )
+    throw rejected();
+  let user;
+  try {
+    user = JSON.parse(params.get("user") || "null");
+  } catch {
+    throw rejected();
+  }
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || user.is_bot) throw rejected();
+  return user.id as number;
+}
+
+function cleanName(name: unknown): string {
+  if (typeof name !== "string") throw new WheelError("Enter a name.");
+  const trimmed = name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
+  if (!trimmed || Array.from(trimmed).length > 128)
+    throw new WheelError("Use names between 1 and 128 characters.");
+  return trimmed;
+}
+
+async function verifyRoster(api: Api, chatId: number, entries: Slice[]) {
+  for (let i = 0; i < entries.length; i += 6) {
+    await Promise.all(
+      entries.slice(i, i + 6).map(async (e) => {
+        if (!e.userId) throw new WheelError("Link each name to a group member first.");
+        const member = await api.getChatMember(chatId, e.userId).catch(() => null);
+        if (!member || !hasMembership(member))
+          throw new WheelError("Couldn't verify " + e.name + ". Check their membership.");
+      }),
+    );
+  }
+}
+
+type WheelRequest = {
+  id: string;
+  initData: string;
+  action: string;
+  query?: string;
+  entries?: { name: string; ticket?: string }[];
+  tag?: boolean;
+  verify?: boolean;
+};
+
+export function createWheelApi(api: Api, botName: string, token: string) {
+  const issuing = new Set<string>();
+  const members = new Map<string, number>();
+  const lastQuery = new Map<number, number>();
+  const candidates = new Map<string, { wheel: string; match: Match; until: number }>();
+  const proof = (w: Wheel, userId: number) =>
+    createHmac("sha256", token)
+      .update("wheel-member:" + w.id + ":" + userId)
+      .digest("base64url");
+
+  async function canView(w: Wheel, id: number) {
+    const key = w.chat_id + ":" + id;
+    if ((members.get(key) || 0) > Date.now()) return true;
+    const member = await api.getChatMember(w.chat_id, id).catch(() => null);
+    if (!member || !hasMembership(member)) return false;
+    if (members.size > 5000) members.clear();
+    members.set(key, Date.now() + 60000);
+    return true;
+  }
+
+  async function search(w: Wheel, userId: number, query: string) {
+    const q = query.trim().replace(/^@/, "").trim();
+    if (q.length < 2 || q.length > 80) throw new WheelError("Type at least two letters.");
+    if ((lastQuery.get(userId) || 0) + 280 > Date.now()) throw new WheelError("Type a little slower.", 429);
+    lastQuery.set(userId, Date.now());
+    const { matches, scope } = await findMembers(api, w.chat_id, q);
+    for (const [key, value] of candidates) if (value.until < Date.now()) candidates.delete(key);
+    return {
+      scope,
+      matches: matches.map((match) => {
+        const ticket = proof(w, match.userId);
+        candidates.set(ticket, { wheel: w.id, match, until: Date.now() + 3600000 });
+        return { ticket, name: match.name, username: match.username };
+      }),
+    };
+  }
+
+  async function invite(w: Wheel, req: WheelRequest, hostId: number) {
+    if (wheelById(w.id)?.message_id) return;
+    if (issuing.has(w.id)) throw new WheelError("Invitation in progress.", 409);
+    issuing.add(w.id);
+    try {
+      if (w.raffle_id) {
+        const raffle = db.getRaffleById(w.raffle_id);
+        if (raffle?.status !== "open" || raffle.chat_id !== w.chat_id)
+          throw new WheelError("This raffle is closed.");
+        if (!db.getEntryCount(raffle.id)) throw new WheelError("Wait for the first raffle entry.");
+      } else {
+        if (!Array.isArray(req.entries) || req.entries.length < 2 || req.entries.length > 500)
+          throw new WheelError("Add 2 to 500 names.");
+        const ids = new Set<number>();
+        const rows: Slice[] = req.entries.map((item) => {
+          const name = cleanName(item?.name);
+          if (!item.ticket) return { name, weight: 1 };
+          const c = candidates.get(item.ticket);
+          if (!c || c.wheel !== w.id || c.until < Date.now())
+            throw new WheelError("Please link " + name + " again.");
+          if (ids.has(c.match.userId)) throw new WheelError(name + " is already on this wheel.");
+          ids.add(c.match.userId);
+          return { name, userId: c.match.userId, weight: 1 };
+        });
+        w.tag = Number(req.tag !== false);
+        w.verify = Number(req.verify === true);
+        if (w.verify) await verifyRoster(api, w.chat_id, rows);
+        w.roster = JSON.stringify(rows);
+      }
+      let messageId;
+      try {
+        messageId = await postInvitation(api, botName, w);
+      } catch {
+        throw new WheelError("Couldn't post to this topic. Check the bot's permissions and try again.", 502);
+      }
+      db.getDb()
+        .prepare("UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=? WHERE id=?")
+        .run(messageId, w.roster, w.tag, w.verify, hostId, w.id);
+    } finally {
+      issuing.delete(w.id);
+    }
+  }
+
+  return async function handle(req: WheelRequest) {
+    try {
+      const userId = telegramUser(token, req?.initData);
+      if (typeof req.id !== "string" || !/^[a-zA-Z0-9_-]{24}$/.test(req.id)) throw rejected();
+      const w = wheelById(req.id);
+      if (!w) throw new WheelError("This wheel has expired.", 404);
+      const owner = userId === w.host_id;
+      const mutation = req.action !== "state";
+      let host = false;
+      if (owner || (w.raffle_id && !w.message_id)) {
+        if (!mutation && w.message_id) host = owner;
+        else host = (await getGroupManagementAccess(api, w.chat_id, userId)).allowed;
+      }
+      if (
+        (!host && (mutation || !w.message_id)) ||
+        (!mutation && w.message_id && !(await canView(w, userId)))
+      )
+        throw new WheelError("You don't have access to this wheel.", 403);
+
+      switch (req.action) {
+        case "state":
+          break;
+        case "search":
+          if (w.message_id || w.raffle_id || typeof req.query !== "string")
+            throw new WheelError("This list is locked.");
+          return await search(w, userId, req.query);
+        case "invite":
+          await invite(w, req, userId);
+          break;
+        case "spin":
+          if (!w.start_ms && w.verify) await verifyRoster(api, w.chat_id, JSON.parse(w.roster));
+          commitSpin(w.id);
+          break;
+        default:
+          throw new WheelError("Unknown action.");
+      }
+      return wheelView(wheelById(w.id)!, host);
+    } catch (err) {
+      if (err instanceof WheelError) return { status: err.status, error: err.message };
+      console.error("Wheel operation failed", (err as Error).name);
+      return { status: 500, error: "Couldn’t update the wheel. Try again." };
+    }
+  };
+}
+
+// The socket is outbound only. No admin routes, filesystem access or raw Telegram API
+// are available to the relay. Telegram authentication runs inside the bot process.
+export function connectWheel(api: Api, name: string, token: string) {
+  const origin = new URL(process.env.WHEEL_ORIGIN!);
+  if (origin.protocol !== "https:" || origin.username || origin.password)
+    throw new Error("Use an HTTPS wheel origin.");
+  const handle = createWheelApi(api, name, token);
+  let socket: WebSocket,
+    stopped = false,
+    delay = 1000;
+  let retry: NodeJS.Timeout;
+  function connect() {
+    const ws = (socket = new WebSocket("wss://" + origin.host + "/bridge", {
+      headers: { Authorization: "Bearer " + process.env.WHEEL_BRIDGE_SECRET },
+      handshakeTimeout: 12000,
+      maxPayload: 800000,
+    }));
+    let pong = true;
+    const heartbeat = setInterval(() => {
+      if (!pong) {
+        ws.terminate();
+        return;
+      }
+      if (ws.readyState === WebSocket.OPEN) {
+        pong = false;
+        ws.ping();
+      }
+    }, 25000);
+    ws.on("pong", () => {
+      pong = true;
+    });
+    ws.on("open", () => {
+      delay = 1000;
+      console.log("Wheel relay connected");
+    });
+    ws.on("message", async (raw) => {
+      try {
+        const { id, payload } = JSON.parse(raw.toString());
+        const reply = await handle(payload);
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id, reply }));
+      } catch {
+        console.error("Invalid wheel request");
+      }
+    });
+    ws.on("error", () => {
+      console.warn("Wheel relay unavailable");
+    });
+    ws.on("close", () => {
+      clearInterval(heartbeat);
+      if (!stopped) retry = setTimeout(connect, delay);
+      delay = Math.min(30000, delay * 2);
+    });
+  }
+  connect();
+  return async () => {
+    stopped = true;
+    clearTimeout(retry);
+    socket.terminate();
+    await stopSearch();
+  };
+}

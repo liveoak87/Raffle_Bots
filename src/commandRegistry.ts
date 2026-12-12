@@ -6,6 +6,7 @@ export const RAFFLE_COMMAND_NAMES = [
   "setraffletopic",
   "raffles",
   "draw",
+  "wheel",
   "cancelraffle",
   "myentries",
   "rafflehistory",

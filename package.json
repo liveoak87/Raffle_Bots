@@ -21,13 +21,16 @@
   "dependencies": {
     "@grammyjs/auto-retry": "^2.0.2",
     "@grammyjs/runner": "^2.0.3",
+    "@mtcute/node": "^0.32.9",
     "better-sqlite3": "^11.3.0",
     "dotenv": "^16.4.5",
-    "grammy": "^1.21.1"
+    "grammy": "^1.21.1",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
     "@types/node": "^20.11.16",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.7.0",
     "typescript": "^5.3.3",
     "vitest": "^4.1.5"

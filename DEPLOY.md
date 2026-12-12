@@ -37,35 +37,71 @@ Both have identical structure:
 
 ## Deploy to Dev
 
-### 1. Typecheck locally
+The dev bot runs from a versioned Docker image. The old source directory on the server contains independent edits. Leave it intact. The [wheel](LIVE_WHEEL_PLAN.md) has its own Worker, `redbeard-wheel-dev`. No public Docker port or production route is needed.
+
+### 1. Check the dev checkout and publish the Mini App
+
 ```bash
-cd /Users/dprobinson/Desktop/Projects/telegram-raffle-app && npx tsc --noEmit
+test "$(git branch --show-current)" = dev
+npm run typecheck && npm test
+node --check wheel/public/app.js
+cd wheel
+npx wrangler whoami
+npx wrangler types
+npx wrangler deploy --dry-run
+npx wrangler deploy
+cd ..
 ```
 
-### 2. Copy changed files to dev server
+The bot connects out to the Worker's Durable Object over an authenticated WebSocket. Keep the dev origin and bridge secret in a mode 0600 `.wheel.env` on the bot host. The Worker uses the matching `BRIDGE_SECRET`, set via `npx wrangler secret put BRIDGE_SECRET` from `wheel/` during provisioning or rotation. The Worker never needs a bot token. Never copy a session or secret into a release.
+
+The [Main Mini App](https://core.telegram.org/bots/webapps#launching-the-main-mini-app) shortcut is optional. Leave `WHEEL_MAIN_APP=0` for private bot buttons. To switch to direct group launch, configure the dev bot's Main Mini App URL in BotFather to match `WHEEL_ORIGIN`, verify `getMe.has_main_web_app` and then set `WHEEL_MAIN_APP=1` on the bot.
+
+### 2. Stage a release from the checked dev commit
+
 ```bash
-cd /Users/dprobinson/Desktop/Projects/telegram-raffle-app && scp src/*.ts unraid-cf:/mnt/user/appdata/raffle-bot-dev/src/
+set -eo pipefail
+tag=$(git rev-parse --short=12 HEAD)
+git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/relay.js wheel/wrangler.jsonc |
+  ssh unraid-cf "set -e; cd /mnt/user/appdata/raffle-bot-dev; mkdir -p releases; mkdir releases/$tag; cd releases/$tag; tar -xf -; docker build -t raffle-wheel-dev:$tag ."
 ```
 
-If `package.json` or `package-lock.json` changed:
-```bash
-scp package.json package-lock.json unraid-cf:/mnt/user/appdata/raffle-bot-dev/
-```
+### 3. Replace the dev container on Unraid
 
-If assets changed:
-```bash
-scp -r assets/ unraid-cf:/mnt/user/appdata/raffle-bot-dev/
-```
+Run in Bash on the dev host with `tag` set to the staged release. The two application credentials enable live search. The session belongs to the dev bot and is stored separately from the database. The API service supplies only the application ID and hash.
 
-### 3. Build and restart dev container
 ```bash
-ssh unraid-cf "cd /mnt/user/appdata/raffle-bot-dev && docker build -t raffle-bot-dev . && docker stop raffle-bot-dev && docker rm raffle-bot-dev && docker run -d --name raffle-bot-dev --restart unless-stopped --env-file .env -e ADMIN_PORT=8787 -v /mnt/user/appdata/raffle-bot-dev/data:/data -p 8789:8787 raffle-bot-dev"
+set -euo pipefail
+cd /mnt/user/appdata/raffle-bot-dev
+umask 077
+test -s .wheel.env
+image=raffle-wheel-dev:${tag:?set the release tag}
+docker image inspect "$image" >/dev/null
+mkdir -p wheel-session wheel-backups
+mkdir "wheel-backups/$tag"
+docker stop -t 45 raffle-bot-dev
+cp -a data/raffle.db* "wheel-backups/$tag/"
+docker rename raffle-bot-dev "raffle-bot-dev-before-$tag"
+docker update --restart=no "raffle-bot-dev-before-$tag"
+docker run -d --name raffle-bot-dev --restart unless-stopped \
+  --env-file .env --env-file .wheel.env \
+  --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -E '^TELEGRAM_API_(ID|HASH)=') \
+  -e WHEEL_SESSION_FILE=/session/bot -e ADMIN_PORT=8787 \
+  -v "$PWD/data:/data" -v "$PWD/wheel-session:/session" \
+  --log-opt max-size=10m --log-opt max-file=3 "$image"
 ```
 
 ### 4. Verify
+
+Allow at least one Telegram long poll for health to turn green. Check both the container and relay before tagging the release.
+
 ```bash
-ssh unraid-cf "docker logs raffle-bot-dev --tail 5"
+docker exec raffle-bot-dev wget -qO- http://127.0.0.1:8787/health
+docker exec raffle-bot-dev sh -c 'wget -qO- "$WHEEL_ORIGIN/health"'
+docker image tag "$image" raffle-bot-dev
 ```
+
+For rollback, stop the new container, disable its restart policy and rename it. Rename the retained container back to `raffle-bot-dev`, restore `--restart=unless-stopped` and start it. Keep the database backup for recovery. Only one process may poll the dev token at a time.
 
 ## Deploy to Production (Stable)
 

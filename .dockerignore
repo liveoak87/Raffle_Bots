@@ -4,5 +4,10 @@ dist
 *.db-wal
 *.db-shm
 .env
+.wheel.env
+wheel-session
+wheel-backups
+wheel/.wrangler
+wheel/.dev.vars
 .git
 .gitignore

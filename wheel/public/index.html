@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Wheel draw · Red Beard</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="https://telegram.org/js/telegram-web-app.js?65"></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <svg width="0" height="0" class="defs" aria-hidden="true">
+      <symbol id="cup" viewBox="0 0 24 24">
+        <path
+          d="M6 3h12v5c0 10-12 10-12 0zM6 5H2c0 5 2 6 5 6m11-6h4c0 5-2 6-5 6m-5 4v4m-5 2h10m-8 0 1-2h4l1 2"
+        />
+      </symbol>
+      <symbol id="people" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="4" />
+        <path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-17a4 4 0 0 1 0 8m2 3c3 1 4 3 4 6" />
+      </symbol>
+    </svg>
+    <main>
+      <header>
+        <div class="mark">
+          <svg><use href="#cup" /></svg>
+        </div>
+        <div class="identity">
+          <h1 id="title">Wheel draw</h1>
+          <div class="destination">
+            <svg><use href="#people" /></svg><span id="place">Red Beard Raffles</span>
+          </div>
+        </div>
+        <b id="phase" hidden></b>
+      </header>
+      <div class="layout">
+        <section class="stage">
+          <div class="wheel">
+            <div class="rotor">
+              <canvas id="wheel" width="1080" height="1080" aria-label="Wheel of names"></canvas>
+            </div>
+            <div class="hub">
+              <svg><use href="#cup" /></svg><strong hidden></strong>
+            </div>
+            <div class="pointer"></div>
+          </div>
+          <div class="caption" role="status">
+            <h2 id="headline">Opening wheel…</h2>
+            <p id="detail"></p>
+          </div>
+          <ol id="prizes" hidden></ol>
+          <a id="telegram" class="primary" href="https://t.me/rafflebetabot?start=manage" hidden
+            >Open dev bot</a
+          >
+        </section>
+        <section class="panel" hidden>
+          <div class="row heading">
+            <h2>Participants <small id="count">0</small></h2>
+            <span id="stat"></span>
+          </div>
+          <div id="editor" hidden>
+            <div class="search">
+              <svg viewBox="0 0 24 24">
+                <circle cx="10" cy="10" r="7" />
+                <path d="m16 16 5 5" />
+              </svg>
+              <textarea
+                rows="1"
+                id="input"
+                maxlength="65000"
+                placeholder="Search or paste names"
+                aria-label="Search or paste names"
+                autocomplete="off"
+                spellcheck="false"
+              ></textarea>
+              <button id="clear" aria-label="Clear search" hidden>×</button>
+            </div>
+            <div id="results" aria-live="polite" hidden></div>
+          </div>
+          <div id="list"></div>
+          <div class="row" id="removed" role="status" hidden>
+            <span></span><button id="undo">Undo</button>
+          </div>
+          <details hidden>
+            <summary>Draw options</summary>
+            <label>Tag linked winners<input type="checkbox" id="tag" checked /></label>
+            <label>Require verified members<input type="checkbox" id="verify" /></label>
+          </details>
+          <div id="actions" hidden>
+            <p role="alert" id="error" hidden></p>
+            <p id="hint"></p>
+            <button id="action" class="primary" disabled>Invite group</button>
+          </div>
+        </section>
+      </div>
+      <p id="connection" role="status" hidden></p>
+    </main>
+  </body>
+</html>

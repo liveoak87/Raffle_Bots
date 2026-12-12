@@ -1,4 +1,6 @@
 import { finishOpenPostEdits, refreshOpenRafflePost } from "./rafflePost";
+import { raffleWheel, spinInvitedRaffle } from "./liveWheel";
+import { wheelEnabled, wheelLaunch, wheelStart } from "./wheelTelegram";
 import { deliverOnce } from "./delivery";
 import * as fs from "fs";
 import * as path from "path";
@@ -157,6 +159,8 @@ export async function handleStart(ctx: Context): Promise<void> {
   const text = ctx.message?.text || "";
   const payload = text.replace(/^\/start(@\w+)?/i, "").trim();
   if (payload) {
+    const wheel = payload.match(/^wheel_([A-Za-z0-9_-]{24})$/);
+    if (wheel && wheelEnabled()) return wheelStart(ctx, wheel[1]);
     const handled = await handleStartDeepLink(ctx, payload);
     if (handled) return;
     if (payload === "manage") {
@@ -368,6 +372,7 @@ async function executeDraw(ctx: Context, raffle: NonNullable<ReturnType<typeof d
     return `🎟 <b>${escapeHtml(raffle.title)}</b>\n\nNo entries were received. Raffle closed with no winners.`;
   }
 
+  if (spinInvitedRaffle(raffle.id)) return "🎡 Live draw started.";
   const winners = db.getDb().transaction(() => persistDraw(raffle.id))();
   return announceDraw(ctx, raffle, winners);
 }
@@ -429,6 +434,7 @@ type AdminAction =
   | "raffles"
   | "templates"
   | "draw"
+  | "wheel"
   | "edit"
   | "cancel"
   | "rerun"
@@ -446,8 +452,9 @@ const ADMIN_SCAN_BATCH_SIZE = 8;
 
 function buildAdminDashboardKeyboard(chatId: number, isOwner: boolean): InlineKeyboard {
   const keyboard = new InlineKeyboard()
-    .text("➕ Create Raffle", `admin_do_create_${chatId}`).row()
-    .text("🎟 Open Raffles", `admin_do_raffles_${chatId}`).row()
+    .text("➕ Create Raffle", `admin_do_create_${chatId}`).row();
+  if (wheelEnabled()) keyboard.text("🎡 Wheel draw", `admin_do_wheel_${chatId}`).row();
+  keyboard.text("🎟 Open Raffles", `admin_do_raffles_${chatId}`).row()
     .text("📋 Templates", `admin_do_templates_${chatId}`).text("🏆 Draw", `admin_do_draw_${chatId}`).row()
     .text("✏️ Edit", `admin_do_edit_${chatId}`).text("🚫 Cancel", `admin_do_cancel_${chatId}`).row()
     .text("🔄 Re-run", `admin_do_rerun_${chatId}`).text("📤 Export", `admin_do_export_${chatId}`).row()
@@ -574,6 +581,7 @@ async function runAdminAction(
     case "create": await startRaffleWizardForGroup(ctx, chatId, title); return;
     case "raffles": await showOpenRafflesForChat(ctx, chatId); return;
     case "templates": await buildTemplateHub(ctx, chatId); return;
+    case "wheel": return wheelLaunch(ctx, chatId, db.getGroupDefaults(chatId)?.thread_id ?? null);
     case "draw": await showDrawForChat(ctx, chatId); return;
     case "edit": await showEditForChat(ctx, chatId); return;
     case "cancel": await showCancelForChat(ctx, chatId); return;
@@ -654,6 +662,18 @@ function buildDrawKeyboard(chatId: number, raffles: Array<NonNullable<ReturnType
   return keyboard;
 }
 
+export async function handleWheel(ctx: Context): Promise<void> {
+  if (!wheelEnabled() || !ctx.chat) return;
+  if (ctx.chat.type === "private") return showAdminGroupPicker(ctx, false, "wheel");
+  await wheelLaunch(ctx, ctx.chat.id, ctx.message?.message_thread_id ?? null);
+}
+
+function drawOptions(chatId: number, raffleId: number): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  if (wheelEnabled()) keyboard.text("🎡 Draw live", `draw_live_${chatId}_${raffleId}`).row();
+  return keyboard.text("✅ Draw Winners", `draw_confirm_${chatId}_${raffleId}`).row();
+}
+
 async function showDrawForChat(ctx: Context, chatId: number): Promise<void> {
   const openRaffles = db.getOpenRafflesForChat(chatId);
   if (openRaffles.length === 0) {
@@ -662,9 +682,7 @@ async function showDrawForChat(ctx: Context, chatId: number): Promise<void> {
   }
   if (openRaffles.length === 1) {
     const raffle = openRaffles[0];
-    const keyboard = new InlineKeyboard()
-      .text("✅ Draw Winners", `draw_confirm_${chatId}_${raffle.id}`)
-      .row()
+    const keyboard = drawOptions(chatId, raffle.id)
       .text("❌ Cancel", "draw_cancel");
     await ctx.reply(
       `🏆 <b>Draw winners?</b>\n\n` +
@@ -709,6 +727,13 @@ export async function handleDrawCallback(ctx: Context): Promise<void> {
     return;
   }
 
+  const live = data.match(/^draw_live_(-?\d+)_(\d+)$/);
+  if (live) {
+    await ctx.answerCallbackQuery();
+    await wheelLaunch(ctx, Number(live[1]), null, Number(live[2]));
+    return;
+  }
+
   const pick = data.match(/^draw_pick_(-?\d+)_(\d+)$/);
   if (pick) {
     const chatId = parseInt(pick[1], 10);
@@ -723,9 +748,7 @@ export async function handleDrawCallback(ctx: Context): Promise<void> {
       return;
     }
     await ctx.answerCallbackQuery();
-    const keyboard = new InlineKeyboard()
-      .text("✅ Draw Winners", `draw_confirm_${chatId}_${raffle.id}`)
-      .row()
+    const keyboard = drawOptions(chatId, raffle.id)
       .text("⬅️ Back", `draw_back_${chatId}`);
     await ctx.editMessageText(
       `🏆 <b>Draw winners?</b>\n\n` +
@@ -1058,7 +1081,7 @@ async function showRaffleHistoryForChat(ctx: Context, chatId: number): Promise<v
       msg += `   🎁 ${escapeHtml(prizes[0])} | 👥 ${count} entries | ${raffle.status}\n`;
     }
 
-    if (raffle.status === "drawn") {
+    if (raffle.status === "drawn" && (raffleWheel(raffle.id)?.reveal_ms ?? 0) <= Date.now()) {
       const winners = db.getWinnersForRaffle(raffle.id);
       if (winners.length > 0) {
         winners.forEach((w) => {
@@ -2464,7 +2487,7 @@ export async function handleEnterCallback(ctx: Context): Promise<void> {
   // contacting Telegram. A stale callback or restart cannot strand a full raffle.
   const { result, winners } = db.getDb().transaction(() => {
     const result = db.addEntry(raffleId, userId, userName, displayName);
-    return { result, winners: result.maxReached ? persistDraw(raffleId) : undefined };
+    return { result, winners: result.maxReached && !spinInvitedRaffle(raffleId) ? persistDraw(raffleId) : undefined };
   }).immediate();
 
   if (result.success && raffle) {
@@ -2529,7 +2552,7 @@ export async function handleEntriesCallback(ctx: Context): Promise<void> {
   const raffle = db.getRaffleById(raffleId);
 
   // Anonymous mode: hide entry names until drawn
-  if (raffle && raffle.anonymous && raffle.status !== "drawn") {
+  if (raffle && raffle.anonymous && (raffle.status !== "drawn" || (raffleWheel(raffle.id)?.reveal_ms ?? 0) > Date.now())) {
     const count = raffle.referral_enabled ? db.getTotalEntryCount(raffleId) : db.getEntryCount(raffleId);
     await ctx.answerCallbackQuery({
       text: count === 0
@@ -2586,7 +2609,8 @@ export async function handleEntriesCallback(ctx: Context): Promise<void> {
 
 // --- Utility ---
 
-async function updateRafflePost(ctx: Context, raffleId: number): Promise<void> {
+async function updateRafflePost(ctx: Pick<Context, "api" | "me">, raffleId: number): Promise<void> {
+  if ((raffleWheel(raffleId)?.reveal_ms ?? 0) > Date.now()) return;
   const raffle = db.getRaffleById(raffleId);
   if (!raffle || !raffle.message_id) return;
 

@@ -171,6 +171,23 @@ export function initDatabase(dbPath: string): Database.Database {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS live_wheels (
+      id TEXT PRIMARY KEY,
+      chat_id INTEGER NOT NULL,
+      thread_id INTEGER,
+      host_id INTEGER NOT NULL,
+      raffle_id INTEGER UNIQUE REFERENCES raffles(id) ON DELETE CASCADE,
+      roster TEXT NOT NULL DEFAULT '[]',
+      tag INTEGER NOT NULL DEFAULT 1,
+      verify INTEGER NOT NULL DEFAULT 0,
+      message_id INTEGER,
+      start_ms INTEGER,
+      reveal_ms INTEGER,
+      outcomes TEXT,
+      posted INTEGER NOT NULL DEFAULT 0,
+      created_ms INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS forum_topics (
       chat_id INTEGER NOT NULL,
       thread_id INTEGER NOT NULL,
@@ -605,9 +622,12 @@ export function getUnannouncedDrawnRaffles(): Raffle[] {
   // Don't include raffles already marked as permanently failed
   return getDb()
     .prepare(
-      "SELECT * FROM raffles WHERE status = 'drawn' AND announced = 0 AND announce_failed = 0"
+      `SELECT * FROM raffles WHERE status = 'drawn' AND announced = 0 AND announce_failed = 0
+        AND NOT EXISTS (SELECT 1 FROM live_wheels w WHERE w.raffle_id = raffles.id
+          AND (w.reveal_ms > ? OR EXISTS (SELECT 1 FROM jobs j WHERE j.type='announce_wheel'
+            AND j.status IN ('pending','running') AND j.payload=json_object('id', w.id))))`
     )
-    .all() as Raffle[];
+    .all(Date.now() - 60000) as Raffle[];
 }
 
 export function recordAnnounceAttempt(raffleId: number): void {
@@ -825,7 +845,7 @@ interface WeightedRaffleEntry extends RaffleEntry {
   bonus_entries: number;
 }
 
-function getEntriesWithBonusForRaffle(raffleId: number): WeightedRaffleEntry[] {
+export function getEntriesWithBonusForRaffle(raffleId: number): WeightedRaffleEntry[] {
   return getDb()
     .prepare(
       `SELECT e.*, COALESCE(rl.bonus_entries, 0) as bonus_entries
@@ -834,7 +854,7 @@ function getEntriesWithBonusForRaffle(raffleId: number): WeightedRaffleEntry[] {
          ON rl.raffle_id = e.raffle_id
         AND rl.user_id = e.user_id
        WHERE e.raffle_id = ?
-       ORDER BY e.entered_at ASC`
+       ORDER BY e.entered_at ASC, e.id ASC`
     )
     .all(raffleId) as WeightedRaffleEntry[];
 }
@@ -1274,7 +1294,7 @@ export function getGroupStats(chatId: number): GroupStats {
     .prepare(
       `SELECT w.user_display_name as name, COUNT(*) as count
        FROM raffle_winners w JOIN raffles r ON w.raffle_id = r.id
-       WHERE r.chat_id = ?
+       WHERE r.chat_id = ? AND NOT EXISTS (SELECT 1 FROM live_wheels live WHERE live.raffle_id = r.id AND live.reveal_ms > unixepoch()*1000)
        GROUP BY w.user_id ORDER BY count DESC LIMIT 5`
     )
     .all(chatId) as Array<{ name: string; count: number }>;

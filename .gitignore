@@ -7,6 +7,9 @@ dist/
 # Environment
 .env
 .env.local
+.wheel.env
+wheel-session/
+wheel-backups/
 
 # Database
 *.db

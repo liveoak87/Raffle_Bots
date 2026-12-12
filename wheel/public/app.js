@@ -1,0 +1,544 @@
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const tg = window.Telegram?.WebApp;
+const params = new URLSearchParams(location.search);
+const id = (
+  params.get("wheel") ||
+  tg?.initDataUnsafe?.start_param ||
+  params.get("tgWebAppStartParam") ||
+  ""
+).replace(/^wheel_/, "");
+const input = $("#input");
+const canvas = $("#wheel");
+const action = $("#action");
+const results = $("#results");
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const colors = ["#2078be", "#674db6", "#ba4b58", "#097f80", "#405eac", "#a35725", "#217559", "#964a97"];
+const initials = (name) => Array.from(name)[0]?.toUpperCase() || "·";
+const editing = () => state?.phase === "draft" && !state.raffle;
+const entries = () => (editing() ? draft : state?.entries || []);
+const destination = () => [state.group, state.topic].filter(Boolean).join(" · ");
+const haptic = () => {
+  if (tg?.isVersionAtLeast("6.1")) tg.HapticFeedback.selectionChanged();
+};
+let draft = [],
+  removed,
+  linking,
+  state,
+  paused = false;
+let clockOffset = 0,
+  replay,
+  frame,
+  timer,
+  queryTimer,
+  revision = 0,
+  pending = false;
+let rosterKey,
+  centers = [],
+  selected = null;
+let currentPhase,
+  lastVersion = 0;
+
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function button(text, className, handler) {
+  const btn = node("button", className, text);
+  btn.onclick = handler;
+  return btn;
+}
+function note(message = "") {
+  $("#error").textContent = message;
+  $("#error").hidden = !message;
+}
+function caption(title, detail = "") {
+  $("#headline").textContent = title;
+  $("#detail").textContent = detail;
+}
+
+async function request(action, body = {}) {
+  const started = performance.now();
+  const response = await fetch("/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, id, initData: tg.initData, ...body }),
+    signal: AbortSignal.timeout(29000),
+  });
+  const data = await response.json();
+  if (!response.ok)
+    throw Object.assign(new Error(data.error || "Couldn't update the wheel."), { status: response.status });
+  if (data.now && data.now >= lastVersion) {
+    // Keep the animation independent of the viewer's local wall clock.
+    clockOffset = data.now - (started + performance.now()) / 2;
+    lastVersion = data.now;
+  }
+  return data;
+}
+
+function paintWheel(rows) {
+  const ctx = canvas.getContext("2d");
+  const items = rows.length ? rows : Array(12).fill({ name: "", weight: 1 });
+  const total = items.reduce((n, e) => n + (e.weight || 1), 0);
+  const count = items.length;
+  centers = [];
+  ctx.setTransform(1, 0, 0, 1, 540, 540);
+  ctx.clearRect(-540, -540, 1080, 1080);
+  let angle = (-Math.PI * (items[0].weight || 1)) / total;
+  items.forEach((e, i) => {
+    const delta = (2 * Math.PI * (e.weight || 1)) / total;
+    centers.push((angle + delta / 2) / (2 * Math.PI));
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 540, angle, angle + delta);
+    ctx.closePath();
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fill();
+    ctx.lineWidth = count > 80 ? 1 : 4;
+    ctx.strokeStyle = "#f4faff6b";
+    ctx.stroke();
+    ctx.save();
+    ctx.rotate(angle + delta / 2);
+    if (count <= 48) {
+      ctx.fillStyle = "#ffe3a6";
+      ctx.beginPath();
+      ctx.arc(508, 0, count > 24 ? 5 : 8, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    const size = Math.min(57, delta * 240);
+    if (e.name && size >= 17) {
+      ctx.font = "bold " + size + "px system-ui,sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowBlur = 6;
+      ctx.shadowColor = "#0c13244a";
+      let label = count > 12 ? String(i + 1) : e.name;
+      const chars = Array.from(label);
+      while (ctx.measureText(label).width > 305 && chars.length > 1) {
+        chars.pop();
+        label = chars.join("") + "…";
+      }
+      ctx.fillText(label, 314, 0, 308);
+    }
+    ctx.restore();
+    angle += delta;
+  });
+  const shade = ctx.createRadialGradient(0, 0, 90, 0, 0, 540);
+  shade.addColorStop(0, "#0c183466");
+  shade.addColorStop(0.6, "#ffffff05");
+  shade.addColorStop(1, "#07143138");
+  ctx.fillStyle = shade;
+  ctx.beginPath();
+  ctx.arc(0, 0, 540, 0, 2 * Math.PI);
+  ctx.fill();
+}
+function renderList() {
+  const rows = entries();
+  const key = JSON.stringify([editing(), rows, selected]);
+  if (key === rosterKey) return;
+  rosterKey = key;
+  paintWheel(rows);
+  $("#count").textContent = rows.length;
+  const linked = rows.filter((x) => x.ticket).length;
+  const tickets = rows.reduce((n, x) => n + (x.weight || 1), 0);
+  $("#stat").textContent = editing() ? linked + " linked" : tickets > rows.length ? tickets + " chances" : "";
+  const list = $("#list");
+  list.replaceChildren();
+  rows.forEach((entry, i) => {
+    const row = node("div", "row");
+    const avatar = node("div", "avatar", rows.length > 12 ? i + 1 : initials(entry.name));
+    avatar.style.setProperty("--slice", colors[i % colors.length]);
+    const label = node("div", "name", entry.name);
+    if (entry.username || entry.accountName)
+      label.append(node("span", "", entry.username ? "@" + entry.username : entry.accountName));
+    row.append(avatar, label);
+    if (editing()) {
+      if (entry.ticket) row.append(node("span", "linked", "✓ Linked"));
+      else {
+        const link = button("Link", "link", () => {
+          linking = entry;
+          input.value = entry.name;
+          input.focus();
+          input.select();
+          runSearch();
+        });
+        link.setAttribute("aria-label", "Link " + entry.name);
+        row.append(link);
+      }
+      const del = button("×", "remove", () => {
+        removed = { entry, i };
+        draft.splice(i, 1);
+        $("#removed span").textContent = "Removed " + entry.name;
+        $("#removed").hidden = false;
+        resetSearch();
+        renderList();
+        controls();
+      });
+      del.setAttribute("aria-label", "Remove " + entry.name);
+      row.append(del);
+    } else {
+      if (entry.weight > 1) row.append(node("span", "", entry.weight + "×"));
+      if (selected?.some(({ index }) => index === i)) row.append(node("span", "linked", "Winner"));
+    }
+    list.append(row);
+  });
+}
+
+function resetSearch() {
+  ++revision;
+  clearTimeout(queryTimer);
+  input.value = "";
+  input.style.height = "auto";
+  input.placeholder = "Search or paste names";
+  linking = null;
+  $("#clear").hidden = results.hidden = true;
+  results.replaceChildren();
+  note();
+  controls();
+}
+
+function add(rows) {
+  if (draft.length + rows.length - (linking ? 1 : 0) > 500) {
+    results.replaceChildren(node("p", "", "Add up to 500 names per wheel."));
+    return;
+  }
+  const wasLinking = Boolean(linking);
+  if (linking) {
+    // Keep the host's label and attach the chosen Telegram account.
+    Object.assign(linking, rows[0], { name: linking.name, accountName: rows[0].name });
+  } else draft.push(...rows);
+  haptic();
+  resetSearch();
+  renderList();
+  controls();
+  if (!wasLinking) $("#list").scrollTop = $("#list").scrollHeight;
+  input.focus();
+}
+
+function runSearch() {
+  if (!editing()) return;
+  clearTimeout(queryTimer);
+  const seq = ++revision;
+  note();
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
+  const names = input.value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  $("#clear").hidden = results.hidden = !names.length && !linking;
+  results.replaceChildren();
+  controls();
+  if (linking) {
+    input.placeholder = "Find a group member";
+    results.append(node("p", "", "Link “" + linking.name + "” to a group member"));
+  }
+  if (!names.length) return;
+  if (names.some((name) => Array.from(name).length > 128)) {
+    results.append(node("p", "", "Use up to 128 characters per name."));
+    return;
+  }
+  if (names.length > 1 && linking) {
+    results.append(node("p", "", "Search for one person to link."));
+    return;
+  }
+  const search = node("div", "");
+  results.append(search);
+  if (!linking)
+    results.append(
+      button(
+        names.length > 1 ? "+ Add " + names.length + " names" : "+ Add “" + names[0] + "” as written",
+        "add",
+        () => add(names.map((name) => ({ name }))),
+      ),
+    );
+  if (names.length !== 1 || names[0].replace(/^@/, "").length < 2 || names[0].length > 80) return;
+  search.append(node("p", "", "Searching group…"));
+  queryTimer = setTimeout(async () => {
+    try {
+      const { scope, matches } = await request("search", { query: names[0] });
+      if (seq !== revision) return;
+      search.replaceChildren(node("p", "", matches.length ? scope : "No matches in " + scope.toLowerCase()));
+      for (const match of matches) {
+        const exists = draft.some((e) => e.ticket === match.ticket);
+        const choice = button("", "row", () => add([match]));
+        const name = node("div", "name", match.name);
+        if (match.username) name.append(node("span", "", "@" + match.username));
+        choice.append(name, node("span", "", exists ? "Added" : linking ? "Link" : "Add"));
+        choice.disabled = exists;
+        search.append(choice);
+      }
+    } catch (e) {
+      if (seq === revision)
+        search.replaceChildren(node("p", "", e.status ? e.message : "Can't search right now."));
+    }
+  }, 350);
+}
+
+$("#clear").onclick = () => {
+  resetSearch();
+  input.focus();
+};
+input.oninput = runSearch;
+input.onkeydown = (e) => {
+  if (e.key === "Escape") resetSearch();
+};
+$("#undo").onclick = () => {
+  if (!removed || draft.length >= 500) return;
+  if (!removed.entry.ticket || !draft.some((e) => e.ticket === removed.entry.ticket))
+    draft.splice(removed.i, 0, removed.entry);
+  removed = null;
+  $("#removed").hidden = true;
+  resetSearch();
+  renderList();
+  controls();
+};
+$("#verify").onchange = () => {
+  note();
+  controls();
+};
+$("#tag").onchange = controls;
+function controls() {
+  const rows = entries();
+  const mode = state?.phase;
+  const invite = mode === "draft";
+  const ready = mode === "waiting";
+  const reset = mode === "done" && !replay;
+  const edit = editing();
+  $("#editor").hidden = $("details").hidden = !edit;
+  $("#removed").hidden = !edit || !removed;
+  $("#actions").hidden = !(reset || (state?.host && (invite || ready)));
+  const missing = edit && $("#verify").checked ? rows.filter((e) => !e.ticket).length : 0;
+  const typing = edit && (!results.hidden || !!linking);
+  action.disabled = pending || !!missing || typing || (mode !== "done" && rows.length < (edit ? 2 : 1));
+  action.textContent = pending
+    ? invite
+      ? "Inviting…"
+      : "Starting…"
+    : reset
+      ? "↻  Replay draw"
+      : invite
+        ? "Invite group"
+        : "Spin";
+  $("#hint").textContent = reset
+    ? ""
+    : ready
+      ? "Everyone watching will see the same spin."
+      : typing
+        ? "Finish adding names or clear the search."
+        : missing
+          ? "Link " + missing + " more " + (missing === 1 ? "name" : "names") + " to continue."
+          : edit && rows.length < 2
+            ? "Add at least two names to invite your group."
+            : !rows.length
+              ? "Waiting for the first entry."
+              : "Invitation goes to " + destination() + ".";
+  for (const control of document.querySelectorAll("#editor button,textarea,#list button,details input,#undo"))
+    control.disabled = pending;
+}
+
+function view(next) {
+  if (next.now < lastVersion) return;
+  state = next;
+  $("#title").textContent = state.title;
+  $("#place").textContent = destination();
+  $(".panel").hidden = false;
+  $("#connection").hidden = true;
+  $("#phase").hidden = false;
+  if (currentPhase !== state.phase) {
+    currentPhase = state.phase;
+    note();
+    selected = null;
+    $("#phase").textContent = { draft: "Preview", waiting: "Live", spinning: "Live", done: "Result" }[
+      state.phase
+    ];
+    $("#phase").classList.toggle("live", ["spinning", "waiting"].includes(state.phase));
+    if (state.phase === "waiting" || state.phase === "spinning") {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    if (state.phase === "draft" && !state.raffle) {
+      caption("Who’s on the wheel?", "Find a member or paste one name per line.");
+    } else if (state.phase === "waiting" || state.phase === "draft") {
+      let time = state.endsAt
+        ? " Draws at " +
+          new Date(state.endsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) +
+          "."
+        : "";
+      const info = state.raffle
+        ? state.count +
+          (state.count === 1 ? " winner" : " winners") +
+          " · Entries stay open until the spin." +
+          time
+        : "Keep this screen open for the countdown.";
+      caption(
+        state.phase === "draft" ? "Raffle preview" : state.host ? "Group invited" : "Waiting for the host",
+        info,
+      );
+    }
+  }
+  if (state.phase === "done" && !replay) reveal();
+  else {
+    renderList();
+    controls();
+    if (state.phase === "spinning" && !frame) animate();
+  }
+}
+
+const rotate = (turn) => {
+  canvas.style.transform = "rotate(" + turn + "turn)";
+};
+function reveal() {
+  if (state.phase !== "done") return;
+  cancelAnimationFrame(frame);
+  frame = null;
+  selected = state.winners;
+  replay = null;
+  $(".hub strong").hidden = true;
+  $(".hub svg").hidden = false;
+  $(".stage").classList.add("won");
+  $("#phase").textContent = "Result";
+  const first = selected[0];
+  const name = entries()[first.index].name;
+  const detail = [selected.length > 1 ? "First prize" : "Winner", first.prize].filter(Boolean).join(" · ");
+  caption(name, detail);
+  const more = $("#prizes");
+  more.replaceChildren();
+  more.hidden = selected.length <= 1;
+  more.start = 2;
+  for (const { index, prize } of selected.slice(1))
+    more.append(node("li", "", [entries()[index].name, prize].filter(Boolean).join(" — ")));
+  renderList();
+  rotate(-centers[first.index]);
+  controls();
+}
+
+function animate() {
+  const run = replay || state;
+  const now = performance.now() + clockOffset;
+  const elapsed = now - run.start;
+  const counter = $(".hub strong");
+  counter.hidden = elapsed >= 0;
+  $(".hub svg").hidden = !counter.hidden;
+  if (elapsed < 0) {
+    const number = String(Math.min(3, Math.ceil(-elapsed / 1000)));
+    if (number !== counter.textContent || $("#headline").textContent !== "Get ready") {
+      caption("Get ready", replay ? "Replaying the saved result" : "The draw is starting.");
+      counter.textContent = number;
+      haptic();
+    }
+  } else if (now >= run.reveal && (replay || state.phase === "done")) {
+    haptic();
+    reveal();
+    return;
+  } else {
+    const title = now >= run.reveal ? "Getting the result…" : "Spinning…";
+    if ($("#headline").textContent !== title) caption(title, replay ? "Replaying the saved result" : "");
+    // A constant-speed lead-in lets late arrivals catch up before the shared landing.
+    const lead = 3500;
+    const t = Math.max(0, Math.min(1, (elapsed - lead) / (run.reveal - run.start - lead)));
+    let turn = elapsed / 500;
+    if (t > 0 && run.target != null) {
+      const stop = 2.5 + ((0.5 - centers[run.target] + 1) % 1);
+      // Match 2 turns/sec on entry and zero velocity at the pointer.
+      turn = 7 + stop * (3 * t * t - 2 * t * t * t) + 6 * t * (1 - t) * (1 - t);
+    }
+    if (!reduced.matches) rotate(turn);
+  }
+  frame = requestAnimationFrame(animate);
+}
+
+function playAgain() {
+  const start = performance.now() + clockOffset + 1000;
+  replay = { start, reveal: start + (state.reveal - state.start), target: state.target };
+  selected = null;
+  $(".stage").classList.remove("won");
+  $("#prizes").hidden = true;
+  $("#phase").textContent = "Replay";
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderList();
+  controls();
+  rotate(0);
+  animate();
+}
+
+function schedule(delay) {
+  clearTimeout(timer);
+  if (paused || state?.phase === "done" || (state?.phase === "draft" && !state.raffle)) return;
+  let ms = 1350;
+  if (state?.phase === "spinning") {
+    const now = performance.now() + clockOffset;
+    const due = state.target == null ? state.start + 2900 : state.reveal;
+    ms = Math.max(250, due - now + 20);
+  }
+  timer = setTimeout(refresh, delay ?? ms);
+}
+function fail(message) {
+  paused = true;
+  clearTimeout(timer);
+  cancelAnimationFrame(frame);
+  $(".panel").hidden = $("#phase").hidden = true;
+  $("#telegram").hidden = false;
+  caption("Open in Telegram", message);
+}
+async function refresh() {
+  if (pending || paused || state?.phase === "done") return;
+  try {
+    const next = await request("state");
+    if (pending || replay) return;
+    view(next);
+    schedule();
+  } catch (e) {
+    if (pending) return;
+    if ([401, 403, 404, 410].includes(e.status)) return fail(e.message);
+    $("#connection").textContent = "Reconnecting…";
+    $("#connection").hidden = false;
+    schedule(2200);
+  }
+}
+action.onclick = async () => {
+  if (pending || !state) return;
+  if (state.phase === "done") return playAgain();
+  pending = true;
+  clearTimeout(timer);
+  note();
+  controls();
+  try {
+    const body = editing()
+      ? {
+          entries: draft.map(({ name, ticket }) => ({ name, ticket })),
+          tag: $("#tag").checked,
+          verify: $("#verify").checked,
+        }
+      : {};
+    const next = await request(state.phase === "draft" ? "invite" : "spin", body);
+    haptic();
+    view(next);
+  } catch (e) {
+    note(e.status ? e.message : "Connection lost. Try again.");
+  } finally {
+    pending = false;
+    controls();
+    schedule();
+  }
+};
+
+function theme() {
+  if (tg?.colorScheme) document.documentElement.style.colorScheme = tg.colorScheme;
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state && !editing()) refresh();
+});
+paintWheel([]);
+if (tg?.initData && id) {
+  theme();
+  tg.onEvent("themeChanged", theme);
+  tg.ready();
+  tg.expand();
+  refresh();
+} else {
+  tg?.ready();
+  fail("Use /wheel in your group to start a draw, or tap the group’s invitation to watch.");
+}

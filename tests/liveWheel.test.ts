@@ -1,0 +1,280 @@
+import { createHmac } from "node:crypto";
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import type { Api, Context } from "grammy";
+import * as db from "../src/database";
+import { newWheel, commitSpin, wheelView, wheelById, spinInvitedRaffle, pruneWheels } from "../src/liveWheel";
+import { createWheelApi, telegramUser } from "../src/wheelApi";
+import { announceWheel, wheelLaunch, wheelStart, watchUrl } from "../src/wheelTelegram";
+import { sendWinnerPost } from "../src/banners";
+
+vi.mock("../src/banners", () => ({ sendWinnerPost: vi.fn() }));
+
+const chat = -1000000000222;
+const token = "mock-token";
+function sign(userId: number, now = Date.now()) {
+  const date = Math.floor(now / 1000);
+  const user = JSON.stringify({ id: userId, first_name: "Test & example" });
+  const key = createHmac("sha256", "WebAppData").update(token).digest();
+  const hash = createHmac("sha256", key)
+    .update("auth_date=" + date + "\nquery_id=xyz\nuser=" + user)
+    .digest("hex");
+  return new URLSearchParams({ user, hash, auth_date: String(date), query_id: "xyz" }).toString();
+}
+
+const send = vi.fn(async (..._args: unknown[]) => ({ message_id: 123 }));
+const status = new Map<number, string>();
+const api = {
+  getChatMember: vi.fn(async (_chat: number, id: number) => ({
+    status: status.get(id) || "member",
+    user: { id, first_name: "Member " + id, username: "person" + id, is_bot: false },
+  })),
+  sendMessage: send,
+  editMessageReplyMarkup: vi.fn(async () => true),
+} as unknown as Api;
+let handle: ReturnType<typeof createWheelApi>;
+const call = (id: string, action: string, userId = 1, extra = {}) =>
+  handle({ id, action, initData: sign(userId), ...extra });
+function raffle(overrides = {}) {
+  const r = db.createRaffle({
+    chat_id: chat,
+    thread_id: 22,
+    creator_id: 1,
+    creator_name: "Owner",
+    title: "Books",
+    description: "",
+    prize: "Book",
+    prizes: JSON.stringify(["A", "B"]),
+    max_entries: null,
+    max_winners: 2,
+    ends_at: null,
+    starts_at: null,
+    display_timezone: null,
+    required_chat_id: null,
+    required_chat_title: null,
+    sponsor_name: null,
+    anonymous: 0,
+    image_file_id: null,
+    auto_pin: 0,
+    min_account_age_days: 0,
+    require_username: 0,
+    winner_cooldown: 0,
+    show_animation: 1,
+    referral_enabled: 0,
+    max_referral_entries: 0,
+    revoke_referral_links: 0,
+    ...overrides,
+  });
+  for (const id of [2, 3]) db.addEntry(r.id, id, "person" + id, "Member " + id);
+  return r;
+}
+const names = [{ name: "A" }, { name: "B" }];
+
+describe("live Telegram wheels", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubEnv("TELEGRAM_API_ID", "");
+    vi.stubEnv("WHEEL_ORIGIN", "https://wheel.example.org");
+    vi.stubEnv("WHEEL_BRIDGE_SECRET", "test");
+    vi.stubEnv("WHEEL_MAIN_APP", "");
+    db.initDatabase(":memory:");
+    db.upsertBotGroup(chat, "Friday Club", "administrator");
+    status.clear();
+    status.set(1, "creator");
+    handle = createWheelApi(api, "testbot", token);
+  });
+  afterEach(() => {
+    db.getDb().close();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  it("accepts Telegram-signed users and rejects changed, duplicate, stale and future sessions", () => {
+    const raw = sign(2);
+    expect(telegramUser(token, raw)).toBe(2);
+    for (const bad of [
+      raw.replace("xyz", "abc"),
+      raw + "&auth_date=1",
+      "",
+      sign(2, Date.now() - 14401000),
+      sign(2, Date.now() + 62000),
+    ])
+      expect(() => telegramUser(token, bad)).toThrow();
+    expect(() => telegramUser("other bot", raw)).toThrow();
+  });
+
+  it("sends the private button, preserves the topic and supports both Telegram launch paths", async () => {
+    const reply = vi.fn();
+    const ctx = { api, from: { id: 1 }, chat: { type: "supergroup", id: chat }, reply } as unknown as Context;
+    await wheelLaunch(ctx, chat, 55);
+    const { id } = db.getDb().prepare("SELECT id FROM live_wheels").get() as { id: string };
+    expect(send).toHaveBeenCalledWith(
+      1,
+      expect.any(String),
+      expect.objectContaining({
+        reply_markup: expect.objectContaining({
+          inline_keyboard: [
+            [expect.objectContaining({ web_app: { url: "https://wheel.example.org/?wheel=" + id } })],
+          ],
+        }),
+      }),
+    );
+    expect(watchUrl("testbot", id)).toBe("https://t.me/testbot?start=wheel_" + id);
+    vi.stubEnv("WHEEL_MAIN_APP", "1");
+    expect(watchUrl("testbot", id)).toContain("?startapp=wheel_");
+    await call(id, "invite", 1, { entries: names });
+    expect(send).toHaveBeenLastCalledWith(
+      chat,
+      expect.any(String),
+      expect.objectContaining({ message_thread_id: 55 }),
+    );
+    await wheelStart({ ...ctx, chat: { type: "private" }, from: { id: 2 } } as Context, id);
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining("follow"), expect.anything());
+  });
+
+  it("limits drafts and controls to authorized hosts and viewing to the group", async () => {
+    const { id } = newWheel(chat, null, 1);
+    for (const action of ["state", "search", "invite", "spin"])
+      expect(await call(id, action, 2)).toMatchObject({ status: 403 });
+    expect(await call(id, "invite", 1, { entries: names })).toMatchObject({ phase: "waiting" });
+    expect(await call(id, "state", 2)).toMatchObject({ host: false, phase: "waiting" });
+    expect(await call(id, "spin", 2)).toMatchObject({ status: 403 });
+    status.set(3, "left");
+    expect(await call(id, "state", 3)).toMatchObject({ status: 403 });
+    status.set(1, "member");
+    expect(await call(id, "spin")).toMatchObject({ status: 403 });
+    expect(wheelById(id)?.start_ms).toBeNull();
+  });
+
+  it("honors the group's selected-admin policy", async () => {
+    status.set(2, "administrator");
+    db.setGroupAccessMode(chat, "selected_admins");
+    const { id } = newWheel(chat, null, 2);
+    expect(await call(id, "state", 2)).toMatchObject({ status: 403 });
+    db.setGroupAccessMode(chat, "all_admins");
+    expect(await call(id, "state", 2)).toMatchObject({ host: true });
+  });
+
+  it("only offers known members from this group and binds links to their wheel", async () => {
+    raffle();
+    const { id } = newWheel(chat, null, 1);
+    const second = newWheel(chat, null, 1);
+    const found = await call(id, "search", 1, { query: "@person" });
+    if (!("matches" in found)) throw Error("missing matches");
+    expect(found.scope).toBe("Known raffle participants");
+    expect(found.matches).toHaveLength(2);
+    expect(JSON.stringify(found)).not.toContain("userId");
+    const entries = found.matches.map((m, i) => ({ name: "Name " + i, ticket: m.ticket }));
+    expect(await call(second.id, "invite", 1, { entries })).toMatchObject({ status: 400 });
+    expect(await call(id, "invite", 1, { entries: names, verify: true })).toMatchObject({ status: 400 });
+    expect(await call(id, "invite", 1, { entries: [entries[0], entries[0]] })).toMatchObject({ status: 400 });
+    expect(send).not.toHaveBeenCalled();
+    await call(id, "invite", 1, { entries, verify: true });
+    status.set(2, "left");
+    expect(await call(id, "spin")).toMatchObject({ status: 400 });
+    status.set(2, "member");
+    expect(await call(id, "spin")).toMatchObject({ phase: "spinning" });
+    const w = wheelById(id)!;
+    vi.setSystemTime(w.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    expect(send.mock.calls.at(-1)?.[1]).toMatch(/tg:\/\/user\?id=[23]/);
+    expect(JSON.stringify(await call(id, "state", 3))).not.toContain("ticket");
+  });
+
+  it("lets the host turn off winner mentions even when every account is linked", async () => {
+    raffle();
+    const { id } = newWheel(chat, null, 1);
+    const found = await call(id, "search", 1, { query: "Member" });
+    if (!("matches" in found)) throw Error("missing matches");
+    const entries = found.matches.map(({ ticket, name }) => ({ ticket, name }));
+    expect(await call(id, "invite", 1, { entries, tag: false, verify: true })).toMatchObject({
+      phase: "waiting",
+    });
+    const draw = commitSpin(id);
+    vi.setSystemTime(draw.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    const text = send.mock.calls.at(-1)?.[1];
+    expect(text).toContain("Member");
+    expect(text).not.toContain("tg://");
+  });
+
+  it("handles repeated invite and spin requests once, delays delivery and reuses the saved winner", async () => {
+    const { id } = newWheel(chat, 44, 1);
+    const entries = [{ name: "<A> @fake" }, { name: "<B> @fake" }];
+    await Promise.all([call(id, "invite", 1, { entries }), call(id, "invite", 1, { entries })]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [a, b] = await Promise.all([call(id, "spin"), call(id, "spin")]);
+    expect(a).toEqual(b);
+    const wheel = wheelById(id)!;
+    const start = wheel.start_ms!,
+      end = wheel.reveal_ms!;
+    expect(wheelView(wheel, false, start + 100).target).toBeUndefined();
+    expect(wheelView(wheel, false, end - 1).winners).toBeUndefined();
+    const done = wheelView(wheel, false, end);
+    expect(wheelView(wheel, false, start + 3500).target).toEqual(done.winners![0].index);
+    expect(commitSpin(id, end + 1).outcomes).toBe(wheel.outcomes);
+    await expect(announceWheel(api, "testbot", id)).rejects.toThrow("reveal");
+    const jobs = db.getDb().prepare("select * from jobs where type='announce_wheel'").all() as {
+      run_after: string;
+    }[];
+    expect(jobs.length).toBe(1);
+    expect(Date.parse(jobs[0].run_after + "Z")).toBeGreaterThanOrEqual(end);
+    vi.setSystemTime(end + 200);
+    await announceWheel(api, "testbot", id);
+    await announceWheel(api, "testbot", id);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toMatch(/&lt;[AB]&gt; @\u200b/);
+    expect(send.mock.calls[1][1]).not.toContain("tg://");
+    expect(await call(id, "state", 2)).toMatchObject({ winners: done.winners, posted: true });
+  });
+
+  it("keeps referral weights, prizes, anonymity and a single draw across automatic and manual starts", async () => {
+    const r = raffle({ anonymous: 1, referral_enabled: 1 });
+    db.createReferralLink(r.id, 2, "Member 2", chat, "link");
+    db.getDb().prepare("UPDATE referral_links SET bonus_entries=3").run();
+    const w = newWheel(chat, null, 1, r.id);
+    expect(spinInvitedRaffle(r.id)).toBe(false);
+    expect(w.thread_id).toBe(22);
+    expect(await call(w.id, "invite")).toMatchObject({
+      entries: [
+        { name: "#1", weight: 4 },
+        { name: "#2", weight: 1 },
+      ],
+    });
+    db.addEntry(r.id, 4, "person4", "Member 4");
+    expect(spinInvitedRaffle(r.id)).toBe(true);
+    expect(spinInvitedRaffle(r.id)).toBe(false);
+    const committed = commitSpin(w.id);
+    const before = wheelView(committed, false, committed.reveal_ms! - 1);
+    expect(JSON.stringify(before)).not.toContain("Member");
+    expect(before.entries).toHaveLength(3);
+    expect(db.getUnannouncedDrawnRaffles()).toHaveLength(0);
+    expect(db.getGroupStats(chat).topWinners).toHaveLength(0);
+    const winners = db.getWinnersForRaffle(r.id);
+    expect(winners).toHaveLength(2);
+    expect(db.getDb().prepare("select * from jobs where type='notify_winners'").all()).toHaveLength(0);
+    vi.setSystemTime(committed.reveal_ms!);
+    const result = wheelView(committed, false);
+    expect(result.winners!.map((o) => result.entries[o.index].name)).toEqual(
+      winners.map((w) => w.user_display_name),
+    );
+    expect(result.winners!.map((o) => o.prize)).toEqual(["A", "B"]);
+    await announceWheel(api, "testbot", w.id);
+    expect(sendWinnerPost).toHaveBeenCalledOnce();
+    expect(db.getDb().prepare("select * from jobs where type='notify_winners'").all()).toHaveLength(1);
+    expect(db.getRaffleById(r.id)?.announced).toBe(1);
+  });
+
+  it("expires abandoned lists and never spins a cancelled raffle", async () => {
+    const r = raffle();
+    const { id } = newWheel(chat, null, 1, r.id);
+    await call(id, "invite");
+    db.getDb().prepare("UPDATE raffles SET status='closed' WHERE id=?").run(r.id);
+    expect(await call(id, "spin")).toMatchObject({ status: 400 });
+    const draft = newWheel(chat, null, 1);
+    vi.setSystemTime(Date.now() + 86401000);
+    pruneWheels(720);
+    expect(wheelById(draft.id)).toBeUndefined();
+    expect(wheelById(id)).toBeUndefined();
+  });
+});

@@ -1,4 +1,7 @@
 import "dotenv/config";
+import { connectWheel } from "./wheelApi";
+import { announceWheel, wheelEnabled } from "./wheelTelegram";
+import { pruneWheels, raffleWheel, spinInvitedRaffle, wheelById } from "./liveWheel";
 import * as fs from "fs";
 import * as path from "path";
 import * as http from "http";
@@ -34,6 +37,8 @@ import {
   handleSetRaffleTopic,
   handleListRaffles,
   handleDraw,
+  handleWheel,
+  updateRafflePost,
   handleDrawCallback,
   isAnnouncingDraw,
   handleCancelRaffle,
@@ -345,6 +350,7 @@ const GROUP_MEMBER_COMMANDS = [
 ];
 
 const GROUP_ADMIN_COMMANDS = [
+  ...(wheelEnabled() ? [{ command: "wheel", description: "Set up a live wheel in this topic" }] : []),
   { command: "newraffle", description: "Start a new raffle wizard" },
   { command: "setraffletopic", description: "Save this topic as the raffle default" },
   { command: "raffles", description: "View open raffles privately" },
@@ -436,6 +442,7 @@ const RAFFLE_COMMAND_HANDLERS = {
   setraffletopic: handleSetRaffleTopic,
   raffles: handleListRaffles,
   draw: handleDraw,
+  wheel: handleWheel,
   cancelraffle: handleCancelRaffle,
   myentries: handleMyEntries,
   rafflehistory: handleRaffleHistory,
@@ -740,6 +747,12 @@ async function processExpiredRaffle(candidate: Raffle): Promise<void> {
   if (raffle?.status !== "open" || !raffle.ends_at || Date.parse(raffle.ends_at + "Z") > Date.now()) return;
   console.log(`Auto-drawing expired raffle: ${raffle.id} - ${raffle.title}`);
 
+  if (spinInvitedRaffle(raffle.id)) {
+    lastRefreshTime.delete(raffle.id);
+    endingSoonSent.delete(raffle.id);
+    return;
+  }
+
   // Mark as drawn IMMEDIATELY to prevent double-processing
   db.markRaffleDrawn(raffle.id);
 
@@ -925,6 +938,11 @@ async function retryUnannouncedRaffles(): Promise<void> {
         await sendWinnerPost(bot.api, raffle.chat_id, formatWinnersMessage(raffle, winners, lang), raffle.thread_id);
         db.markRaffleAnnounced(raffle.id);
         console.log(`Retry: announced winners for raffle ${raffle.id} - ${raffle.title}`);
+        const live = raffleWheel(raffle.id);
+        if (live?.start_ms) {
+          await announceWheel(bot.api, bot.botInfo.username, live.id);
+          await updateRafflePost({ api: bot.api, me: bot.botInfo }, raffle.id);
+        }
         // Also try to DM winners via job queue
         enqueueOnce("notify_winners", { raffleId: raffle.id });
       } catch (err: unknown) {
@@ -1647,14 +1665,24 @@ async function main(): Promise<void> {
     await notifyWinnersAndCreator(bot.api, raffle, winners);
   });
 
+  registerHandler("announce_wheel", async (payload) => {
+    const { id } = payload as { id: string };
+    await announceWheel(bot.api, bot.botInfo.username, id);
+    const wheel = wheelById(id);
+    if (wheel?.raffle_id) await updateRafflePost({ api: bot.api, me: bot.botInfo }, wheel.raffle_id);
+  });
+  const stopWheel = wheelEnabled() ? connectWheel(bot.api, bot.botInfo.username, BOT_TOKEN!) : undefined;
+  pruneWheels(DATA_RETENTION_HOURS);
+  scheduleInterval(() => pruneWheels(DATA_RETENTION_HOURS), 60 * 60 * 1000);
+
   // Recover any jobs that were 'running' when the bot was last killed.
   const recoveredCount = recoverOrphanedJobs();
   if (recoveredCount > 0) {
     console.log(`Recovered ${recoveredCount} orphaned job(s) from previous run`);
   }
 
-  // Start the job worker — polls for pending jobs every 5 seconds
-  scheduleInterval(makeNonOverlapping(processJobs, "processJobs"), 5_000);
+  const jobInterval = wheelEnabled() ? 1000 : 5000;
+  scheduleInterval(makeNonOverlapping(processJobs, "processJobs"), jobInterval);
   // Expire idle drafts even when their creator never sends another update.
   scheduleInterval(
     makeNonOverlapping(cleanupExpiredRaffleWizards, "cleanupExpiredRaffleWizards"),
@@ -1662,7 +1690,7 @@ async function main(): Promise<void> {
   );
   // Purge completed jobs older than 7 days once an hour
   scheduleInterval(() => purgeOldJobs(7), 60 * 60 * 1000);
-  console.log("Job queue worker active: polling every 5s, retention 7 days");
+  console.log(`Job queue worker active: polling every ${jobInterval/1000}s, retention 7 days`);
 
   // Refresh tracked groups without delaying Telegram polling during startup.
   void trackBackground(seedBotGroups).catch((err) => {
@@ -1787,6 +1815,7 @@ async function main(): Promise<void> {
     logger.info({}, "Shutdown signal received");
     for (const timer of backgroundIntervals) clearInterval(timer);
     heartbeat.stop();
+    await stopWheel?.();
 
     const timeout = new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 10_000);

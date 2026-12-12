@@ -44,7 +44,7 @@ The dev bot runs from a versioned Docker image. The old source directory on the 
 ```bash
 test "$(git branch --show-current)" = dev
 npm run typecheck && npm test
-node --check wheel/public/app.js && node --check wheel/public/launch.js && node --check wheel/public/spin.js
+for file in wheel/public/*.js; do node --check "$file" || exit 1; done
 node wheel/build.mjs
 cd wheel
 npx wrangler whoami

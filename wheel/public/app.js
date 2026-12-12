@@ -3,6 +3,8 @@ const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
 let id, initData;
 const input = $("#input");
+const addTyped = $("#addTyped");
+const maxNames = 500;
 const canvas = $("#wheel");
 const action = $("#action");
 const results = $("#results");
@@ -150,7 +152,7 @@ function renderList() {
   rosterKey = key;
   if (!roundSetup) {
     paintWheel(rows);
-    $("#count").textContent = rows.length;
+    $("#count").textContent = editing() ? rows.length + " / " + maxNames : rows.length;
     const linked = rows.filter((x) => x.ticket).length;
     const tickets = rows.reduce((n, x) => n + (x.weight || 1), 0);
     $("#stat").textContent = editing()
@@ -209,14 +211,19 @@ function resetSearch() {
   input.style.height = "auto";
   input.placeholder = "Search or paste names";
   linking = null;
-  $("#clear").hidden = results.hidden = true;
+  $("#clear").hidden = results.hidden = addTyped.hidden = true;
   results.replaceChildren();
   note();
   controls();
 }
 
+function focusNameField() {
+  if (document.activeElement !== input) input.focus({ preventScroll: true });
+}
+
 function add(rows) {
-  if (carried().length + draft.length + rows.length - (linking ? 1 : 0) > 500) {
+  if (pending || (!editing() && !roundSetup)) return;
+  if (carried().length + draft.length + rows.length - (linking ? 1 : 0) > maxNames) {
     results.replaceChildren(node("p", "", "Add up to 500 names per wheel."));
     return;
   }
@@ -231,21 +238,40 @@ function add(rows) {
   renderList();
   controls();
   if (!wasLinking) listElement().scrollTop = listElement().scrollHeight;
-  input.focus();
+  focusNameField();
 }
+
+function typedNames() {
+  return input.value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+function addAsWritten() {
+  if (linking || addTyped.hidden || addTyped.disabled) return;
+  const names = typedNames();
+  if (names.length && names.every((name) => Array.from(name).length <= 128))
+    add(names.map((name) => ({ name })));
+}
+addTyped.onclick = addAsWritten;
+bindNameEntry($("#editor"), input, addAsWritten);
 
 function runSearch() {
   if (!editing() && !roundSetup) return;
   clearTimeout(queryTimer);
   const seq = ++revision;
   note();
+  const names = typedNames();
+  const tooLong = names.some((name) => Array.from(name).length > 128);
+  addTyped.hidden = !names.length || !!linking || tooLong;
+  addTyped.textContent = names.length > 1 ? "Add " + names.length : "Add";
+  addTyped.setAttribute(
+    "aria-label",
+    names.length > 1 ? "Add " + names.length + " names" : "Add name as written",
+  );
+  $("#clear").hidden = results.hidden = !names.length && !linking;
   input.style.height = "auto";
   input.style.height = input.scrollHeight + "px";
-  const names = input.value
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  $("#clear").hidden = results.hidden = !names.length && !linking;
   results.replaceChildren();
   controls();
   if (linking) {
@@ -253,7 +279,7 @@ function runSearch() {
     results.append(node("p", "", "Link “" + linking.name + "” to a group member"));
   }
   if (!names.length) return;
-  if (names.some((name) => Array.from(name).length > 128)) {
+  if (tooLong) {
     results.append(node("p", "", "Use up to 128 characters per name."));
     return;
   }
@@ -261,17 +287,9 @@ function runSearch() {
     results.append(node("p", "", "Search for one person to link."));
     return;
   }
+  if (names.length !== 1 || names[0].replace(/^@/, "").length < 2 || names[0].length > 80) return;
   const search = node("div", "");
   results.append(search);
-  if (!linking)
-    results.append(
-      button(
-        names.length > 1 ? "+ Add " + names.length + " names" : "+ Add “" + names[0] + "” as written",
-        "add",
-        () => add(names.map((name) => ({ name }))),
-      ),
-    );
-  if (names.length !== 1 || names[0].replace(/^@/, "").length < 2 || names[0].length > 80) return;
   search.append(node("p", "", "Searching group…"));
   queryTimer = setTimeout(async () => {
     try {
@@ -406,7 +424,7 @@ confirmImport.onclick = async () => {
         : "Everyone from this selection is already on the wheel.";
       return;
     }
-    if (batch.length + draft.length + carried().length > 500) {
+    if (batch.length + draft.length + carried().length > maxNames) {
       importStatus.textContent = "This would exceed 500 names. Choose fewer raffles.";
       return;
     }
@@ -433,14 +451,14 @@ confirmImport.onclick = async () => {
 };
 $("#clear").onclick = () => {
   resetSearch();
-  input.focus();
+  focusNameField();
 };
 input.oninput = runSearch;
 input.onkeydown = (e) => {
   if (e.key === "Escape") resetSearch();
 };
 $("#undo").onclick = () => {
-  if (!removed || draft.length + carried().length >= 500) return;
+  if (!removed || draft.length + carried().length >= maxNames) return;
   if (!removed.entry.ticket || !draft.some((e) => e.ticket === removed.entry.ticket))
     draft.splice(removed.i, 0, removed.entry);
   removed = null;
@@ -730,10 +748,10 @@ function roundControls() {
       ? "Link each new name to a group member."
       : !total
         ? "Add a name or include previous winners."
-        : total > 500
+        : total > maxNames
           ? "Use up to 500 names per wheel."
           : "Tap Spin when everyone’s ready.";
-  $("#proceed").disabled = !!pending || typing || missing || !total || total > 500;
+  $("#proceed").disabled = !!pending || typing || missing || !total || total > maxNames;
   $("#proceed").textContent = pending ? "Inviting…" : "Invite group";
   $("#back").disabled = $("#roundOptions").inert = !!pending;
   $("#import").hidden = !results.hidden;

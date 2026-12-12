@@ -159,6 +159,19 @@ describe("live Telegram wheels", () => {
     expect(wheelById(id)?.start_ms).toBeNull();
   });
 
+  it("accepts 500 custom names and blocks an oversized list before posting", async () => {
+    const { id } = newWheel(chat, null, 1);
+    const entries = Array.from({ length: 500 }, (_, i) => ({ name: "Member " + (i + 1) }));
+    expect(await call(id, "invite", 1, { entries: [...entries, { name: "Extra" }] })).toMatchObject({
+      status: 400,
+    });
+    expect(send).not.toHaveBeenCalled();
+    const invite = await call(id, "invite", 1, { entries });
+    if (!("entries" in invite)) throw Error("missing wheel");
+    expect(invite.entries).toHaveLength(500);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("honors the group's selected-admin policy", async () => {
     status.set(2, "administrator");
     db.setGroupAccessMode(chat, "selected_admins");

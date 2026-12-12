@@ -108,9 +108,12 @@
                 placeholder="Search or paste names"
                 aria-label="Search or paste names"
                 autocomplete="off"
+                autocorrect="off"
+                enterkeyhint="go"
                 spellcheck="false"
               ></textarea>
               <button id="clear" aria-label="Clear search" hidden>×</button>
+              <button type="button" id="addTyped" hidden>Add</button>
             </div>
             <div id="results" aria-live="polite" hidden></div>
             <button id="import" aria-haspopup="dialog">
@@ -180,6 +183,7 @@
     </dialog>
     <script src="/launch.js"></script>
     <script src="/spin.js"></script>
+    <script src="/nameEntry.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

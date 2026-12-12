@@ -450,8 +450,9 @@ dialog h2 { font-size: 21px }
   background: var(--soft);
   color: var(--muted);
   border-radius: 13px;
-  min-height: 48px;
-  padding: 0 12px;
+  min-height: 52px;
+  gap: 6px;
+  padding: 0 4px 0 12px;
   margin-bottom: 6px;
 }
 .search:focus-within {
@@ -482,7 +483,19 @@ textarea:focus-visible {
   color: var(--muted);
   min-width: 36px;
 }
-#clear { margin-right: -8px }
+#clear { flex: none; margin: 0 }
+#addTyped {
+  flex: none;
+  min-width: 62px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #086abc;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 650;
+}
+.search button, #results button { -webkit-user-select: none; user-select: none }
+#results:empty { display: none }
 #results {
   background: var(--bg);
   padding: 4px 10px;
@@ -617,7 +630,7 @@ input:checked:before {
   overflow-wrap: anywhere;
 }
 @media (max-width: 779px) {
-  .panel:has(input[type="text"]:focus, textarea:focus) #actions {
+  .panel:has(input[type="text"]:focus, textarea:focus, #results:not([hidden])) #actions {
     position: static;
   }
 }

@@ -60,6 +60,13 @@
             <h2 id="headline">Opening wheel…</h2>
             <p id="detail"></p>
           </div>
+          <div id="audience" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span></span>
+          </div>
           <button id="unlock" hidden>Tap for sound</button>
           <ol id="prizes" hidden></ol>
           <button id="retry" class="primary" hidden>Retry</button>
@@ -147,8 +154,15 @@
       <h2 id="confirmTitle"></h2>
       <p id="confirmBody"></p>
       <div id="roundOptions" hidden>
+        <label>Exclude previous winners<input type="checkbox" id="excludeWinners" checked /></label>
+        <button id="addNames" aria-controls="extras" aria-expanded="false">+ Add more names</button>
+        <div id="extras" hidden>
+          <div id="extraList"></div>
+        </div>
         <label>Auto-pin invitation<input type="checkbox" id="repin" /></label>
         <label>Notify members<input type="checkbox" id="renotify" /></label>
+        <p id="roundHint" role="status"></p>
+        <p id="roundError" role="alert" hidden></p>
       </div>
       <button id="proceed" class="primary"></button>
       <button id="back" autofocus>Go back</button>

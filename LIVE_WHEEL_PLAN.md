@@ -27,10 +27,13 @@ The host taps **Spin**. Everyone watching sees the same countdown, spin and winn
 
 The wheel starts at about 5.8 turns per second and slows continuously to the selected slice. The pointer clicks as boundaries pass it. The speaker button remembers the device's mute preference. Viewers can tap **Tap for sound** to enable audio on phones that require a gesture.
 
+Everyone on the live wheel sees the number watching while waiting, counting down and spinning. The count includes each active Telegram audience account once per round and excludes the host. The Mini App pauses updates in the background. A viewer drops off the count about 7–10 seconds after their last update. The bot keeps this count in memory and shares no viewer list.
+
 ## 4. Manage the wheel
 
 - **Cancel wheel** asks for confirmation before discarding a draft or closing a waiting invitation. It is available until the countdown starts. Cancelling the live presentation of a regular raffle leaves the raffle open.
-- **Respin** becomes available to the authorized host after a custom wheel posts its winner. It opens another invitation in the same topic with the same prize and the previous winners removed. Linked accounts are distinguished by Telegram ID. Matching unlinked names are removed together, ignoring case. The host chooses whether to pin or notify again, then taps **Spin** when ready. Regular raffles retain their original results.
+- **Respin** becomes available to the authorized host after a custom wheel posts its winner. **Exclude previous winners** starts on. Turn it off to bring back winners from earlier rounds of this wheel. Linked accounts are distinguished by Telegram ID. Matching unlinked names are treated together, ignoring case.
+- **Add more names** opens search, paste, linking and recent raffle imports. The total updates as the host changes the list. Each respin keeps the same prize, topic, tagging and verification settings. Even after everyone has won, the host can include previous winners or add names to continue. Choose whether to pin or notify again, then tap **Invite group** and **Spin** when ready. Regular raffles retain their original results.
 - Each round has its own **Replay**. People watching the previous result can also open the next round. Only the host can start it.
 - The [wheel banners](wheel/ARTWORK.md) show the live, closed and winner states. When a round finishes or is cancelled, the bot updates its invitation in place and removes its own automatic pin.
 

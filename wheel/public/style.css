@@ -189,6 +189,20 @@ small {
 }
 .stage p { color: #c5cdea }
 .stage #unlock { color: #8bd6ff }
+#audience {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 5px 12px;
+  border-radius: 18px;
+  background: #ffffff12;
+  color: #d4dfff;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#audience svg { color: #75eaca; width: 18px }
 #award {
   max-width: 95%;
   display: flex;
@@ -370,6 +384,19 @@ dialog::backdrop { background: #04112888; backdrop-filter: blur(3px) }
 dialog h2 { font-size: 21px }
 #confirm { padding: 22px 20px 8px }
 #confirmBody { font-size: 15px; margin: 10px 0; overflow-wrap: anywhere }
+#roundOptions label { border-top: 1px solid var(--edge) }
+#roundOptions input[type="checkbox"] { flex: none }
+#addNames {
+  background: var(--soft);
+  border-radius: 12px;
+  display: block;
+  margin: 5px 0 12px;
+  width: 100%;
+}
+#extras { margin-bottom: 10px }
+#extraList { max-height: 23dvh }
+#roundHint:not(:empty), #roundError { margin-top: 8px; overflow-wrap: anywhere }
+#roundError { color: var(--error) }
 #proceed { margin: 16px 0 4px }
 #back { width: 100% }
 #cancelWheel { color: var(--error); font-size: 14px; margin-top: 3px }
@@ -472,14 +499,14 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 #results .row,
-#list .row {
+:is(#list,#extraList) .row {
   min-height: 52px;
   border-bottom: 1px solid var(--edge);
 }
-#list .row:last-child {
+:is(#list,#extraList) .row:last-child {
   border: none;
 }
-#list {
+#list, #extraList {
   max-height: min(34svh, 370px);
   overflow: auto;
   scrollbar-width: thin;

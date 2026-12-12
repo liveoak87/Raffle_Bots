@@ -144,7 +144,7 @@ describe("live Telegram wheels", () => {
 
   it("limits drafts and controls to authorized hosts and viewing to the group", async () => {
     const { id } = newWheel(chat, null, 1);
-    for (const action of ["state", "search", "import", "invite", "spin", "cancel", "respin"])
+    for (const action of ["state", "search", "import", "invite", "spin", "cancel", "respin", "respinOptions"])
       expect(await call(id, action, 2)).toMatchObject({ status: 403 });
     expect(await call(id, "invite", 1, { entries: names })).toMatchObject({ phase: "waiting" });
     expect(await call(id, "state", 2)).toMatchObject({ host: false, phase: "waiting" });
@@ -163,6 +163,93 @@ describe("live Telegram wheels", () => {
     expect(await call(id, "state", 2)).toMatchObject({ status: 403 });
     db.setGroupAccessMode(chat, "all_admins");
     expect(await call(id, "state", 2)).toMatchObject({ host: true });
+  });
+
+  it("shares only the live count, scoped to the round, without the host, repeats or stale viewers", async () => {
+    const { id } = newWheel(chat, 22, 1);
+    const other = newWheel(chat, 22, 1);
+    expect(await call(id, "state")).not.toHaveProperty("viewers", expect.any(Number));
+    expect(await call(id, "invite", 1, { entries: names })).toMatchObject({ viewers: 0 });
+    expect(await call(id, "state")).toMatchObject({ viewers: 0 });
+    status.set(4, "left");
+    expect(await call(id, "state", 4)).toMatchObject({ status: 403 });
+    expect(await call(id, "state", 2, { watching: false })).toMatchObject({ viewers: 0 });
+    expect(await call(id, "state", 2)).toMatchObject({ viewers: 1, host: false });
+    expect(await call(id, "state", 2)).toMatchObject({ viewers: 1 });
+    expect(await call(id, "state", 3)).toMatchObject({ viewers: 2 });
+    expect(await call(id, "state")).toMatchObject({ viewers: 2, host: true });
+    expect(await call(other.id, "invite", 1, { entries: names })).toMatchObject({ viewers: 0 });
+    expect(await call(other.id, "state", 2)).toMatchObject({ viewers: 1 });
+    vi.setSystemTime(Date.now() + 4500);
+    await call(id, "state", 2);
+    vi.setSystemTime(Date.now() + 3600);
+    expect(await call(id, "spin")).toMatchObject({ viewers: 1, phase: "spinning" });
+    expect(await call(id, "state", 3)).toMatchObject({ viewers: 2 });
+    expect(await call(other.id, "state")).toMatchObject({ viewers: 0 });
+    expect(await call(other.id, "cancel")).not.toHaveProperty("viewers", expect.any(Number));
+    vi.setSystemTime(wheelById(id)!.reveal_ms!);
+    expect(await call(id, "state", 3)).not.toHaveProperty("viewers", expect.any(Number));
+  });
+
+  it("brings back earlier winners on request, accepts new names and excludes every winner again", async () => {
+    const { id } = newWheel(chat, 22, 1);
+    await call(id, "invite", 1, { entries: names, prize: "Book" });
+    const finish = async (key: string) => {
+      const spin = commitSpin(key);
+      vi.setSystemTime(spin.reveal_ms!);
+      await announceWheel(api, "testbot", key);
+      return JSON.parse(spin.roster)[JSON.parse(spin.outcomes!)[0].index].name;
+    };
+    const winner = await finish(id);
+    for (const action of ["respinOptions", "respin", "import", "search"])
+      expect(await call(id, action, 2)).toMatchObject({ status: 403 });
+    expect(await call(id, "respin", 1, { additions: [{ name: winner.toLowerCase() }] })).toMatchObject({
+      status: 400,
+    });
+    expect(await call(id, "respin", 1, { additions: Array(500).fill({ name: "C" }) })).toMatchObject({
+      status: 400,
+    });
+    const second = await call(id, "respin");
+    if (!("id" in second)) throw Error("missing second round");
+    expect(await finish(second.id)).not.toBe(winner);
+    const options = await call(second.id, "respinOptions");
+    if (!("pool" in options)) throw Error("missing choices");
+    expect(options.pool.map((e) => e.won)).toEqual([true, true]);
+    const third = await call(second.id, "respin", 1, { excludeWinners: false, additions: [{ name: "C" }] });
+    if (!("id" in third)) throw Error("missing third round");
+    expect(third.entries.map((e) => e.name).sort()).toEqual(["A", "B", "C"]);
+    expect(third.prize).toBe("Book");
+    const nextWinner = await finish(third.id);
+    const fourth = await call(third.id, "respin", 1, { excludeWinners: true, additions: [{ name: "D" }] });
+    if (!("id" in fourth)) throw Error("missing fourth round");
+    expect(fourth.entries.map((e) => e.name)).toEqual(nextWinner === "C" ? ["D"] : ["C", "D"]);
+    expect(await call(id, "state")).toMatchObject({ entries: names.map((n) => ({ ...n, weight: 1 })) });
+  });
+
+  it("links additions to verified accounts without duplicating the existing roster", async () => {
+    const r = raffle();
+    const { id } = newWheel(chat, null, 1);
+    const imported = await call(id, "import", 1, { sources: [r.id] });
+    if (!("matches" in imported)) throw Error("missing import");
+    await call(id, "invite", 1, { entries: imported.matches, verify: true });
+    const spin = commitSpin(id);
+    vi.setSystemTime(spin.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    db.addEntry(r.id, 4, "person4", "Member 4");
+    const options = await call(id, "respinOptions");
+    expect(JSON.stringify(options)).not.toContain("userId");
+    const all = await call(id, "import", 1, { sources: [r.id] });
+    if (!("matches" in all) || !all.matches) throw Error("missing import");
+    for (const addition of all.matches.filter((e) => e.name !== "Member 4"))
+      expect(await call(id, "respin", 1, { additions: [addition] })).toMatchObject({ status: 400 });
+    expect(await call(id, "respin", 1, { additions: [{ name: "Guest" }] })).toMatchObject({ status: 400 });
+    const search = await call(id, "search", 1, { query: "person4" });
+    if (!("matches" in search)) throw Error("missing search");
+    expect(search.matches).toHaveLength(1);
+    const next = await call(id, "respin", 1, { additions: search.matches });
+    if (!("id" in next)) throw Error("missing respin");
+    expect(next.entries).toHaveLength(2);
+    expect(JSON.parse(wheelById(next.id)!.roster)).toContainEqual({ name: "Member 4", weight: 1, userId: 4 });
   });
 
   it("saves the prize, captions the photos and preserves each result across respins", async () => {

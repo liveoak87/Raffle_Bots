@@ -7,6 +7,7 @@ import {
   cancelWheel,
   commitSpin,
   prepareRespin,
+  respinPool,
   wheelById,
   wheelView,
   WheelError,
@@ -75,6 +76,7 @@ async function verifyRoster(api: Api, chatId: number, entries: Slice[]) {
   }
 }
 
+type SubmittedEntry = { name: string; ticket?: string };
 type WheelRequest = {
   id: string;
   initData: string;
@@ -85,7 +87,10 @@ type WheelRequest = {
   sources?: number[];
   pin?: boolean;
   notify?: boolean;
-  entries?: { name: string; ticket?: string }[];
+  entries?: SubmittedEntry[];
+  additions?: SubmittedEntry[];
+  excludeWinners?: boolean;
+  watching?: boolean;
   tag?: boolean;
   verify?: boolean;
 };
@@ -94,6 +99,29 @@ export function createWheelApi(api: Api, botName: string, token: string) {
   const issuing = new Set<string>();
   const members = new Map<string, number>();
   const lastQuery = new Map<number, number>();
+  // The foreground Mini App already polls state. Count each authenticated
+  // audience member once per live round and never send the audience list.
+  const audience = new Map<string, Map<number, number>>();
+  let nextSweep = 0;
+  function watching(w: Wheel, userId: number, visible: boolean, now: number) {
+    if (now >= nextSweep) {
+      for (const [key, viewers] of audience) {
+        for (const [id, expires] of viewers) if (expires <= now) viewers.delete(id);
+        if (!viewers.size) audience.delete(key);
+      }
+      nextSweep = now + 1000;
+    }
+    if (!w.message_id || w.cancelled_ms || (w.reveal_ms && now >= w.reveal_ms)) {
+      audience.delete(w.id);
+      return undefined;
+    }
+    if (visible && w.host_id !== userId) {
+      const viewers = audience.get(w.id) ?? new Map<number, number>();
+      viewers.set(userId, now + 7000);
+      audience.set(w.id, viewers);
+    }
+    return audience.get(w.id)?.size ?? 0;
+  }
   const candidates = new Map<string, { wheel: string; match: Match; until: number }>();
   const proof = (w: Wheel, userId: number) =>
     createHmac("sha256", token)
@@ -119,8 +147,29 @@ export function createWheelApi(api: Api, botName: string, token: string) {
     });
   }
 
+  function checkEditor(w: Wheel) {
+    if (w.raffle_id || (w.message_id && (!w.posted || !w.reveal_ms || w.reveal_ms > Date.now())))
+      throw new WheelError("This list is locked.");
+  }
+
+  function parseEntries(w: Wheel, entries: SubmittedEntry[], min: number): Slice[] {
+    if (!Array.isArray(entries) || entries.length < min || entries.length > 500)
+      throw new WheelError(min ? "Add 2 to 500 names." : "Use up to 500 names per wheel.");
+    const ids = new Set<number>();
+    return entries.map((item) => {
+      const name = cleanName(item?.name);
+      if (!item.ticket) return { name, weight: 1 };
+      const c = candidates.get(item.ticket);
+      if (!c || c.wheel !== w.id || c.until < Date.now())
+        throw new WheelError("Please link " + name + " again.");
+      if (ids.has(c.match.userId)) throw new WheelError(name + " is already on this wheel.");
+      ids.add(c.match.userId);
+      return { name, userId: c.match.userId, weight: 1 };
+    });
+  }
+
   function importEntries(w: Wheel, ids?: number[]) {
-    if (w.message_id || w.raffle_id) throw new WheelError("This list is locked.");
+    checkEditor(w);
     const sources = db.getWheelImportSources(w.chat_id);
     if (ids === undefined) return { sources };
     if (
@@ -177,19 +226,7 @@ export function createWheelApi(api: Api, botName: string, token: string) {
       } else {
         w.title = optionalField(req.title, "title", 80);
         w.prize = optionalField(req.prize, "prize", 128);
-        if (!Array.isArray(req.entries) || req.entries.length < 2 || req.entries.length > 500)
-          throw new WheelError("Add 2 to 500 names.");
-        const ids = new Set<number>();
-        const rows: Slice[] = req.entries.map((item) => {
-          const name = cleanName(item?.name);
-          if (!item.ticket) return { name, weight: 1 };
-          const c = candidates.get(item.ticket);
-          if (!c || c.wheel !== w.id || c.until < Date.now())
-            throw new WheelError("Please link " + name + " again.");
-          if (ids.has(c.match.userId)) throw new WheelError(name + " is already on this wheel.");
-          ids.add(c.match.userId);
-          return { name, userId: c.match.userId, weight: 1 };
-        });
+        const rows = parseEntries(w, req.entries ?? [], 2);
         w.tag = Number(req.tag !== false);
         w.verify = Number(req.verify === true);
         if (w.verify) await verifyRoster(api, w.chat_id, rows);
@@ -257,8 +294,8 @@ export function createWheelApi(api: Api, botName: string, token: string) {
         case "import":
           return importEntries(w, req.sources);
         case "search":
-          if (w.message_id || w.raffle_id || typeof req.query !== "string")
-            throw new WheelError("This list is locked.");
+          checkEditor(w);
+          if (typeof req.query !== "string") throw new WheelError("Enter a name.");
           return await search(w, userId, req.query);
         case "invite":
           notice = await invite(w, req, userId);
@@ -267,8 +304,20 @@ export function createWheelApi(api: Api, botName: string, token: string) {
           if (issuing.has(w.id)) throw new WheelError("Wait for the invitation to finish.", 409);
           if (!w.cancelled_ms) notice = await closeInvitation(api, botName, cancelWheel(w.id));
           break;
+        case "respinOptions": {
+          const source = w;
+          const { all, won } = respinPool(source);
+          return {
+            verify: !!source.verify,
+            pool: all.map((entry) => ({
+              name: entry.name,
+              ticket: entry.userId ? proof(source, entry.userId) : undefined,
+              won: won(entry),
+            })),
+          };
+        }
         case "respin":
-          w = prepareRespin(w);
+          w = prepareRespin(w, req.excludeWinners !== false, parseEntries(w, req.additions ?? [], 0));
           notice = await invite(w, req, userId);
           break;
         case "spin":
@@ -278,7 +327,10 @@ export function createWheelApi(api: Api, botName: string, token: string) {
         default:
           throw new WheelError("Unknown action.");
       }
-      return { ...wheelView(wheelById(w.id)!, host), notice };
+      const saved = wheelById(w.id)!;
+      const view = wheelView(saved, host);
+      const viewers = watching(saved, userId, req.action === "state" && req.watching !== false, view.now);
+      return { ...view, viewers, notice };
     } catch (err) {
       if (err instanceof WheelError) return { status: err.status, error: err.message };
       console.error("Wheel operation failed", (err as Error).name);

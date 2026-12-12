@@ -78,15 +78,36 @@ export function roster(w: Wheel, raffle?: Raffle): Slice[] {
   }));
 }
 
-function remaining(w: Wheel) {
-  const entries = roster(w);
-  const winner = entries[JSON.parse(w.outcomes!)[0].index];
+function samePerson(a: Slice, b: Slice) {
   // Linked people can share a display name. A pasted name has no other identity.
-  return entries.filter((entry) =>
-    winner.userId && entry.userId
-      ? entry.userId !== winner.userId
-      : entry.name.toLowerCase() !== winner.name.toLowerCase(),
-  );
+  return a.userId && b.userId ? a.userId === b.userId : a.name.toLowerCase() === b.name.toLowerCase();
+}
+
+// A winner can sit out one round and return for the next. Rebuild the pool
+// from this series only, leaving each earlier roster and replay untouched.
+export function respinPool(w: Wheel) {
+  if (w.raffle_id) throw new WheelError("This draw belongs to a raffle.");
+  if (!w.reveal_ms || Date.now() < w.reveal_ms || !w.posted)
+    throw new WheelError("Wait for the winner announcement.");
+  const all = roster(w);
+  const winners: Slice[] = [];
+  let round: Wheel | undefined = w;
+  while (round?.outcomes) {
+    const rows = roster(round);
+    const winner = rows[JSON.parse(round.outcomes)[0].index];
+    winners.push(winner);
+    if (!all.some((entry) => samePerson(entry, winner))) {
+      all.push(...rows.filter((entry) => samePerson(entry, winner)));
+    }
+    round = round.previous_id ? wheelById(round.previous_id) : undefined;
+  }
+  const won = (entry: Slice) => winners.some((winner) => samePerson(entry, winner));
+  return { all, won };
+}
+
+function defaultRemaining(w: Wheel) {
+  const { all, won } = respinPool(w);
+  return all.filter((entry) => !won(entry)).length;
 }
 
 function followup(id: string) {
@@ -96,14 +117,23 @@ function followup(id: string) {
     .get(id) as Wheel | undefined;
 }
 
-export function prepareRespin(w: Wheel) {
-  if (w.raffle_id) throw new WheelError("This draw belongs to a raffle.");
-  if (!w.reveal_ms || Date.now() < w.reveal_ms || !w.posted)
-    throw new WheelError("Wait for the winner announcement.");
+export function prepareRespin(w: Wheel, excludeWinners = true, additions: Slice[] = []) {
+  const { all, won } = respinPool(w);
   const existing = followup(w.id);
-  if (existing) return existing;
-  const rows = remaining(w);
-  if (!rows.length) throw new WheelError("Everyone has already won.");
+  if (existing?.message_id) return existing;
+  const rows = excludeWinners ? all.filter((entry) => !won(entry)) : all;
+  for (const entry of additions) {
+    if (excludeWinners && won(entry))
+      throw new WheelError(entry.name + " already won. Remove this name or include previous winners.");
+    if (entry.userId && rows.some((row) => row.userId === entry.userId))
+      throw new WheelError(entry.name + " is already on the wheel.");
+    rows.push(entry);
+  }
+  if (!rows.length) throw new WheelError("Add a name or include previous winners.");
+  if (rows.length > 500) throw new WheelError("Use up to 500 names per wheel.");
+  // Failed invitations can be corrected and retried under the same id. The
+  // invitation lock protects this id until Telegram accepts the new list.
+  if (existing) return { ...existing, roster: JSON.stringify(rows) };
   const id = randomBytes(18).toString("base64url");
   db.getDb()
     .prepare(
@@ -201,7 +231,8 @@ export function wheelView(w: Wheel, host: boolean, now = Date.now()) {
     prize: raffle ? parsePrizes(raffle).join(" · ") : w.prize,
     round: w.round,
     nextId: next?.message_id ? next.id : undefined,
-    remaining: host && done && !raffle ? remaining(w).length : undefined,
+    // Older open WebViews still display this default before they reload.
+    remaining: host && done && !raffle && w.posted && !next?.message_id ? defaultRemaining(w) : undefined,
     raffle: !!raffle,
     group: db.getBotGroup(w.chat_id)?.title || "Your group",
     topic: w.thread_id ? db.getForumTopicName(w.chat_id, w.thread_id) || "Topic " + w.thread_id : null,

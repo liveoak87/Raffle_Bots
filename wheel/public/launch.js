@@ -45,6 +45,12 @@ const wheelLaunch = (() => {
         const theme = () => { document.documentElement.style.colorScheme = app.colorScheme; };
         theme();
         app.onEvent("themeChanged", theme);
+        if (app.isVersionAtLeast?.("8.0")) {
+          const visibility = () => window.dispatchEvent(new Event("wheelvisibility"));
+          app.onEvent("activated", visibility);
+          app.onEvent("deactivated", visibility);
+          if (app.isActive === false) visibility();
+        }
       };
       document.head.appendChild(script);
     };

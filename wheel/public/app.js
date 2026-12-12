@@ -16,6 +16,9 @@ const colors = ["#2048bc", "#8721b6", "#037b87", "#bd2548", "#c66a0e", "#3634bb"
 const initials = (name) => Array.from(name)[0]?.toUpperCase() || "·";
 const editing = () => state?.phase === "draft" && !state.raffle;
 const entries = () => (editing() ? draft : state?.entries || []);
+let roundSetup;
+const carried = () => roundSetup?.pool.filter((e) => !$("#excludeWinners").checked || !e.won) ?? [];
+const listElement = () => $(roundSetup ? "#extraList" : "#list");
 const destination = () => [state.group, state.topic].filter(Boolean).join(" · ");
 const haptic = () => {
   const tg = window.Telegram?.WebApp;
@@ -51,8 +54,9 @@ function button(text, className, handler) {
   return btn;
 }
 function note(message = "") {
-  $("#error").textContent = message;
-  $("#error").hidden = !message;
+  const box = $(roundSetup ? "#roundError" : "#error");
+  box.textContent = message;
+  box.hidden = !message;
 }
 function caption(title, detail = "") {
   $("#headline").textContent = title;
@@ -140,16 +144,22 @@ function paintWheel(rows) {
   ctx.fill();
 }
 function renderList() {
-  const rows = entries();
-  const key = JSON.stringify([editing(), rows, selected]);
+  const rows = roundSetup ? draft : entries();
+  const key = JSON.stringify([!!roundSetup, editing(), rows, selected]);
   if (key === rosterKey) return;
   rosterKey = key;
-  paintWheel(rows);
-  $("#count").textContent = rows.length;
-  const linked = rows.filter((x) => x.ticket).length;
-  const tickets = rows.reduce((n, x) => n + (x.weight || 1), 0);
-  $("#stat").textContent = editing() ? linked + " linked" : tickets > rows.length ? tickets + " chances" : "";
-  const list = $("#list");
+  if (!roundSetup) {
+    paintWheel(rows);
+    $("#count").textContent = rows.length;
+    const linked = rows.filter((x) => x.ticket).length;
+    const tickets = rows.reduce((n, x) => n + (x.weight || 1), 0);
+    $("#stat").textContent = editing()
+      ? linked + " linked"
+      : tickets > rows.length
+        ? tickets + " chances"
+        : "";
+  }
+  const list = listElement();
   list.replaceChildren();
   rows.forEach((entry, i) => {
     const row = node("div", "row");
@@ -159,7 +169,7 @@ function renderList() {
     if (entry.username || entry.accountName)
       label.append(node("span", "", entry.username ? "@" + entry.username : entry.accountName));
     row.append(avatar, label);
-    if (editing()) {
+    if (editing() || roundSetup) {
       if (entry.ticket) row.append(node("span", "linked", "✓ Linked"));
       else {
         const link = button("Link", "link", () => {
@@ -206,7 +216,7 @@ function resetSearch() {
 }
 
 function add(rows) {
-  if (draft.length + rows.length - (linking ? 1 : 0) > 500) {
+  if (carried().length + draft.length + rows.length - (linking ? 1 : 0) > 500) {
     results.replaceChildren(node("p", "", "Add up to 500 names per wheel."));
     return;
   }
@@ -220,12 +230,12 @@ function add(rows) {
   resetSearch();
   renderList();
   controls();
-  if (!wasLinking) $("#list").scrollTop = $("#list").scrollHeight;
+  if (!wasLinking) listElement().scrollTop = listElement().scrollHeight;
   input.focus();
 }
 
 function runSearch() {
-  if (!editing()) return;
+  if (!editing() && !roundSetup) return;
   clearTimeout(queryTimer);
   const seq = ++revision;
   note();
@@ -269,11 +279,25 @@ function runSearch() {
       if (seq !== revision) return;
       search.replaceChildren(node("p", "", matches.length ? scope : "No matches in " + scope.toLowerCase()));
       for (const match of matches) {
-        const exists = draft.some((e) => e.ticket === match.ticket);
+        const prior = roundSetup?.pool.find((e) => e.ticket === match.ticket);
+        const exists = !!prior || draft.some((e) => e.ticket === match.ticket);
         const choice = button("", "row", () => add([match]));
         const name = node("div", "name", match.name);
         if (match.username) name.append(node("span", "", "@" + match.username));
-        choice.append(name, node("span", "", exists ? "Added" : linking ? "Link" : "Add"));
+        choice.append(
+          name,
+          node(
+            "span",
+            "",
+            prior?.won && $("#excludeWinners").checked
+              ? "Past winner"
+              : exists
+                ? "Added"
+                : linking
+                  ? "Link"
+                  : "Add",
+          ),
+        );
         choice.disabled = exists;
         search.append(choice);
       }
@@ -372,13 +396,17 @@ confirmImport.onclick = async () => {
   try {
     const { matches } = await request("import", { sources: ids });
     if (version !== pickerVersion || !picker.open) return;
-    const existing = new Set(draft.map((entry) => entry.ticket).filter(Boolean));
+    const existing = new Set(
+      [...draft, ...(roundSetup?.pool ?? [])].map((entry) => entry.ticket).filter(Boolean),
+    );
     const batch = matches.filter((match) => !existing.has(match.ticket));
     if (!batch.length) {
-      importStatus.textContent = "Everyone from this selection is already on the wheel.";
+      importStatus.textContent = roundSetup
+        ? "No new participants in this selection."
+        : "Everyone from this selection is already on the wheel.";
       return;
     }
-    if (batch.length + draft.length > 500) {
+    if (batch.length + draft.length + carried().length > 500) {
       importStatus.textContent = "This would exceed 500 names. Choose fewer raffles.";
       return;
     }
@@ -412,7 +440,7 @@ input.onkeydown = (e) => {
   if (e.key === "Escape") resetSearch();
 };
 $("#undo").onclick = () => {
-  if (!removed || draft.length >= 500) return;
+  if (!removed || draft.length + carried().length >= 500) return;
   if (!removed.entry.ticket || !draft.some((e) => e.ticket === removed.entry.ticket))
     draft.splice(removed.i, 0, removed.entry);
   removed = null;
@@ -431,6 +459,7 @@ $("#drawTitle").oninput = () => {
   $("#title").textContent = $("#drawTitle").value.trim() || "Wheel draw";
 };
 function controls() {
+  if (roundSetup) return roundControls();
   const rows = entries();
   const mode = state?.phase;
   const invite = mode === "draft";
@@ -442,9 +471,10 @@ function controls() {
   $("#cancelWheel").hidden = !(state?.host && (invite || ready));
   $("#cancelWheel").disabled = pending;
   const again = $("#respin");
-  again.hidden = !reset || !(state.nextId || (state.host && state.remaining));
+  again.hidden = !reset || !(state.nextId || (state.host && !state.raffle));
   again.disabled = pending || (!state.nextId && !state.posted);
-  again.textContent = state?.nextId ? "Open round " + (state.round + 1) : "Respin";
+  again.textContent =
+    pending === "options" ? "Loading…" : state?.nextId ? "Open round " + (state.round + 1) : "Respin";
   action.classList.toggle("secondary", !again.hidden);
   $("details").hidden = !(state?.host && invite);
   $("#import").hidden = !results.hidden;
@@ -473,11 +503,9 @@ function controls() {
           : "Spin";
   $("#hint").textContent = reset
     ? state.host && !state.raffle && !state.nextId
-      ? !state.remaining
-        ? "Everyone has won."
-        : !state.posted
-          ? "Posting the winner…"
-          : "Respin excludes previous winners."
+      ? !state.posted
+        ? "Posting the winner…"
+        : "Replay this result or set up another round."
       : ""
     : ready
       ? "Everyone watching will see the same spin."
@@ -510,6 +538,8 @@ function view(next) {
   $("#title").textContent = state.title;
   $("#place").textContent = destination() + (state.round > 1 ? " · Round " + state.round : "");
   $("#award span").textContent = state.prize || "";
+  $("#audience").hidden = state.viewers == null;
+  $("#audience span").textContent = state.viewers == null ? "" : state.viewers + " watching";
   $(".panel").hidden = state.phase === "cancelled";
   $("#connection").hidden = true;
   $("#phase").hidden = false;
@@ -649,14 +679,16 @@ function finished() {
   // Let live spectators join a follow-up from the result, preserving the original replay.
   return state.raffle || !!state.nextId || performance.now() + clockOffset > state.reveal + 180000;
 }
+const foreground = () => !document.hidden && window.Telegram?.WebApp?.isActive !== false;
 function schedule(delay) {
   clearTimeout(timer);
-  if (paused || finished() || (state?.phase === "draft" && !state.raffle)) return;
+  if (paused || roundSetup || !foreground() || finished() || (state?.phase === "draft" && !state.raffle))
+    return;
   let ms = state?.phase === "done" && state.posted ? 7000 : 1350;
   if (state?.phase === "spinning") {
     const now = performance.now() + clockOffset;
     const due = state.target == null ? state.start + 2900 : state.reveal;
-    ms = Math.max(250, due - now + 20);
+    ms = Math.min(1800, Math.max(250, due - now + 20));
   }
   timer = setTimeout(refresh, delay ?? ms);
 }
@@ -670,15 +702,15 @@ function fail(message) {
   caption("Open in Telegram", message);
 }
 async function refresh() {
-  if (pending || paused || finished()) return;
+  if (pending || paused || finished() || roundSetup || (state && !foreground())) return;
   const requestedId = id;
   try {
-    const next = await request("state");
-    if (pending || requestedId !== id) return;
+    const next = await request("state", { watching: foreground() });
+    if (pending || roundSetup || requestedId !== id) return;
     if (!replay) view(next);
     schedule();
   } catch (e) {
-    if (pending || requestedId !== id) return;
+    if (pending || roundSetup || requestedId !== id) return;
     if ([401, 403, 404, 410].includes(e.status)) return fail(e.message);
     $("#connection").textContent = "Reconnecting…";
     $("#connection").hidden = false;
@@ -686,28 +718,112 @@ async function refresh() {
   }
 }
 const confirmation = $("#confirm");
-function confirmChange(kind) {
+function roundControls() {
+  const total = carried().length + draft.length;
+  const missing = roundSetup.verify && draft.some((entry) => !entry.ticket);
+  const typing = !results.hidden || !!linking;
+  $("#confirmBody").textContent =
+    "Round " + (state.round + 1) + " · " + total + (total === 1 ? " name" : " names") + " · " + destination();
+  $("#roundHint").textContent = typing
+    ? "Add the names or clear the search."
+    : missing
+      ? "Link each new name to a group member."
+      : !total
+        ? "Add a name or include previous winners."
+        : total > 500
+          ? "Use up to 500 names per wheel."
+          : "Tap Spin when everyone’s ready.";
+  $("#proceed").disabled = !!pending || typing || missing || !total || total > 500;
+  $("#proceed").textContent = pending ? "Inviting…" : "Invite group";
+  $("#back").disabled = $("#roundOptions").inert = !!pending;
+  $("#import").hidden = !results.hidden;
+  $("#removed").hidden = !removed;
+  $("#addNames").textContent = $("#extras").hidden
+    ? draft.length
+      ? "Edit added names (" + draft.length + ")"
+      : "+ Add more names"
+    : "Done adding names";
+}
+function showExtras(show) {
+  $("#extras").hidden = !show;
+  $("#addNames").setAttribute("aria-expanded", String(show));
+  roundControls();
+}
+$("#addNames").onclick = () => {
+  if (!$("#extras").hidden && (!results.hidden || linking)) return input.focus();
+  showExtras($("#extras").hidden);
+  if (!$("#extras").hidden) input.focus();
+};
+$("#excludeWinners").onchange = () => {
+  note();
+  if (!results.hidden) runSearch();
+  roundControls();
+};
+function finishRoundSetup() {
+  if (!roundSetup) return;
+  roundSetup = null;
+  draft = [];
+  removed = null;
+  clearImportUndo();
+  $("#list").before($("#editor"));
+  $("#list").after($("#removed"));
+  $("#extraList").replaceChildren();
+  $("#roundOptions").inert = $("#back").disabled = false;
+  resetSearch();
+  if (!pending) schedule();
+}
+confirmation.oncancel = (event) => {
+  if (pending) event.preventDefault();
+};
+confirmation.onclose = finishRoundSetup;
+async function confirmChange(kind) {
   if (pending || !state?.host) return;
   const cancel = kind === "cancel";
-  $("#confirmTitle").textContent = cancel ? "Cancel this wheel?" : "Draw a new winner?";
-  $("#confirmBody").textContent = cancel
-    ? (state.phase === "draft"
+  $("#confirmTitle").textContent = cancel ? "Cancel this wheel?" : "Set up a respin";
+  $("#roundOptions").hidden = cancel;
+  $("#proceed").classList.toggle("danger", cancel);
+  if (cancel) {
+    $("#confirmBody").textContent =
+      (state.phase === "draft"
         ? "This draft will be discarded."
         : "The group invitation will close without a winner.") +
-      (state.raffle ? " The raffle will stay open." : "")
-    : "Round " +
-      (state.round + 1) +
-      " will open in " +
-      destination() +
-      " with " +
-      state.remaining +
-      (state.remaining === 1 ? " name" : " names") +
-      " left. Previous winners sit out. Tap Spin when everyone’s ready.";
-  $("#roundOptions").hidden = cancel;
-  $("#proceed").textContent = cancel ? "Cancel wheel" : "Invite group";
-  $("#proceed").classList.toggle("danger", cancel);
+      (state.raffle ? " The raffle will stay open." : "");
+    $("#proceed").textContent = "Cancel wheel";
+    $("#proceed").disabled = false;
+  } else {
+    clearTimeout(timer);
+    pending = "options";
+    note();
+    controls();
+    try {
+      roundSetup = await request("respinOptions");
+    } catch (e) {
+      note(e.status ? e.message : "Couldn’t load this round. Try again.");
+      return;
+    } finally {
+      pending = false;
+      if (!roundSetup) {
+        controls();
+        schedule();
+      }
+    }
+    // Reuse the same search, account linking and import tools as initial setup.
+    // The original round remains unchanged behind the dialog.
+    draft = [];
+    removed = null;
+    clearImportUndo();
+    $("#excludeWinners").checked = true;
+    $("#extraList").before($("#editor"));
+    $("#extraList").after($("#removed"));
+    $("#editor").hidden = false;
+    for (const control of document.querySelectorAll("#editor button,textarea,#undo"))
+      control.disabled = false;
+    resetSearch();
+    showExtras(false);
+    renderList();
+  }
   $("#proceed").onclick = () => {
-    confirmation.close();
+    if (cancel) confirmation.close();
     submitChange(kind);
   };
   confirmation.showModal();
@@ -742,15 +858,22 @@ async function submitChange(kind) {
       body.pin = $("#pin").checked;
       body.notify = $("#notify").checked;
     } else if (kind === "respin") {
+      body.excludeWinners = $("#excludeWinners").checked;
+      body.additions = draft.map(({ name, ticket }) => ({ name, ticket }));
       body.pin = $("#repin").checked;
       body.notify = $("#renotify").checked;
     } else if (kind === "state") {
       body.id = state.nextId;
     }
     const next = await request(kind, body);
+    if (kind === "respin") {
+      finishRoundSetup();
+      confirmation.close();
+    }
     haptic();
     view(next);
   } catch (e) {
+    if (roundSetup) showExtras(true);
     note(e.status ? e.message : "Connection lost. Try again.");
   } finally {
     pending = false;
@@ -759,9 +882,12 @@ async function submitChange(kind) {
   }
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state && !editing()) refresh();
-});
+function visibilityChanged() {
+  clearTimeout(timer);
+  if (foreground() && initData && id && !editing()) refresh();
+}
+document.addEventListener("visibilitychange", visibilityChanged);
+window.addEventListener("wheelvisibility", visibilityChanged);
 wheelLaunch.session.then((raw) => {
   // Preserve Telegram's encoded string exactly for server-side HMAC validation.
   initData = raw;

@@ -1,7 +1,7 @@
 import { randomBytes, randomInt } from "node:crypto";
 import * as db from "./database";
 import { enqueueOnce } from "./jobs";
-import type { Raffle } from "./types";
+import { parsePrizes, type Raffle } from "./types";
 
 export interface Slice {
   name: string;
@@ -13,6 +13,13 @@ export interface Wheel {
   chat_id: number;
   thread_id: number | null;
   host_id: number;
+  host_name: string;
+  title: string;
+  prize: string;
+  pinned: number;
+  cancelled_ms: number | null;
+  previous_id: string | null;
+  round: number;
   raffle_id: number | null;
   roster: string;
   tag: number;
@@ -71,11 +78,74 @@ export function roster(w: Wheel, raffle?: Raffle): Slice[] {
   }));
 }
 
+function remaining(w: Wheel) {
+  const entries = roster(w);
+  const winner = entries[JSON.parse(w.outcomes!)[0].index];
+  // Linked people can share a display name. A pasted name has no other identity.
+  return entries.filter((entry) =>
+    winner.userId && entry.userId
+      ? entry.userId !== winner.userId
+      : entry.name.toLowerCase() !== winner.name.toLowerCase(),
+  );
+}
+
+function followup(id: string) {
+  return db
+    .getDb()
+    .prepare("SELECT * FROM live_wheels WHERE previous_id=? AND cancelled_ms IS NULL")
+    .get(id) as Wheel | undefined;
+}
+
+export function prepareRespin(w: Wheel) {
+  if (w.raffle_id) throw new WheelError("This draw belongs to a raffle.");
+  if (!w.reveal_ms || Date.now() < w.reveal_ms || !w.posted)
+    throw new WheelError("Wait for the winner announcement.");
+  const existing = followup(w.id);
+  if (existing) return existing;
+  const rows = remaining(w);
+  if (!rows.length) throw new WheelError("Everyone has already won.");
+  const id = randomBytes(18).toString("base64url");
+  db.getDb()
+    .prepare(
+      `INSERT INTO live_wheels
+    (id,chat_id,thread_id,host_id,host_name,title,prize,roster,tag,verify,previous_id,round,created_ms)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      id,
+      w.chat_id,
+      w.thread_id,
+      w.host_id,
+      w.host_name,
+      w.title,
+      w.prize,
+      JSON.stringify(rows),
+      w.tag,
+      w.verify,
+      w.id,
+      w.round + 1,
+      Date.now(),
+    );
+  return wheelById(id)!;
+}
+
+export function cancelWheel(id: string) {
+  const w = wheelById(id);
+  if (!w || w.start_ms) throw new WheelError("The draw has already started.", 409);
+  if (w.cancelled_ms) return w;
+  // Release the raffle for standard draws without changing its deadlines or entries.
+  db.getDb()
+    .prepare("UPDATE live_wheels SET cancelled_ms=?,raffle_id=NULL,roster='[]' WHERE id=?")
+    .run(Date.now(), id);
+  return wheelById(id)!;
+}
+
 // The expiry worker, manual draw and Mini App all enter here. Never await between
 // checking eligibility, saving the only outcome and scheduling its announcement.
 export function commitSpin(id: string, now = Date.now()): Wheel {
   return db.getDb().transaction(() => {
     const w = wheelById(id);
+    if (w?.cancelled_ms) throw new WheelError("This wheel was cancelled.", 410);
     if (!w?.message_id) throw new WheelError("Invite the group first.");
     if (w.start_ms) return w;
     const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : undefined;
@@ -89,7 +159,7 @@ export function commitSpin(id: string, now = Date.now()): Wheel {
           index: entries.findIndex((e) => e.userId === winner.user_id),
           prize: winner.prize,
         }))
-      : [{ index: randomInt(entries.length), prize: "" }];
+      : [{ index: randomInt(entries.length), prize: w.prize }];
     if (!outcomes.length || outcomes.some((o) => o.index < 0))
       throw new WheelError("Check the raffle entries and try again.");
     db.getDb()
@@ -122,14 +192,28 @@ export function wheelView(w: Wheel, host: boolean, now = Date.now()) {
   const results = JSON.parse(w.outcomes || "[]") as { index: number; prize: string }[];
   const done = !!w.reveal_ms && now >= w.reveal_ms;
   const hidden = raffle?.anonymous && !done;
+  const next = done && !raffle ? followup(w.id) : undefined;
   return {
+    id: w.id,
     host,
     now,
-    title: raffle?.title || "Wheel draw",
+    title: raffle?.title || w.title || "Wheel draw",
+    prize: raffle ? parsePrizes(raffle).join(" · ") : w.prize,
+    round: w.round,
+    nextId: next?.message_id ? next.id : undefined,
+    remaining: host && done && !raffle ? remaining(w).length : undefined,
     raffle: !!raffle,
     group: db.getBotGroup(w.chat_id)?.title || "Your group",
     topic: w.thread_id ? db.getForumTopicName(w.chat_id, w.thread_id) || "Topic " + w.thread_id : null,
-    phase: done ? "done" : w.start_ms ? "spinning" : w.message_id ? "waiting" : "draft",
+    phase: w.cancelled_ms
+      ? "cancelled"
+      : done
+        ? "done"
+        : w.start_ms
+          ? "spinning"
+          : w.message_id
+            ? "waiting"
+            : "draft",
     entries: entries.map((e, i) => ({ name: hidden ? "#" + (i + 1) : e.name, weight: e.weight })),
     start: w.start_ms,
     reveal: w.reveal_ms,

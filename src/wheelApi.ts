@@ -3,9 +3,19 @@ import { WebSocket } from "ws";
 import type { Api } from "grammy";
 import * as db from "./database";
 import { getGroupManagementAccess } from "./access";
-import { commitSpin, wheelById, wheelView, WheelError, type Wheel, type Slice } from "./liveWheel";
+import {
+  cancelWheel,
+  commitSpin,
+  prepareRespin,
+  wheelById,
+  wheelView,
+  WheelError,
+  type Wheel,
+  type Slice,
+} from "./liveWheel";
 import { findMembers, stopSearch, type Match } from "./wheelMembers";
-import { hasMembership, postInvitation } from "./wheelTelegram";
+import { closeInvitation, hasMembership, postInvitation } from "./wheelTelegram";
+import { parsePrizes } from "./types";
 
 const rejected = () => new WheelError("Reopen the wheel from Telegram to continue.", 401);
 
@@ -45,6 +55,13 @@ function cleanName(name: unknown): string {
   return trimmed;
 }
 
+function optionalField(value: unknown, label: string, max: number) {
+  if (value === undefined) return "";
+  if (typeof value !== "string" || value.trim().length > max)
+    throw new WheelError("Use up to " + max + " characters for the " + label + ".");
+  return value.trim() ? cleanName(value) : "";
+}
+
 async function verifyRoster(api: Api, chatId: number, entries: Slice[]) {
   for (let i = 0; i < entries.length; i += 6) {
     await Promise.all(
@@ -62,6 +79,8 @@ type WheelRequest = {
   id: string;
   initData: string;
   action: string;
+  title?: string;
+  prize?: string;
   query?: string;
   sources?: number[];
   pin?: boolean;
@@ -143,12 +162,21 @@ export function createWheelApi(api: Api, botName: string, token: string) {
     if (issuing.has(w.id)) throw new WheelError("Invitation in progress.", 409);
     issuing.add(w.id);
     try {
+      // This profile is covered by the Telegram signature verified in handle().
+      const profile = JSON.parse(new URLSearchParams(req.initData).get("user")!);
+      w.host_name = [profile.first_name, profile.last_name].filter(Boolean).join(" ").trim();
       if (w.raffle_id) {
         const raffle = db.getRaffleById(w.raffle_id);
         if (raffle?.status !== "open" || raffle.chat_id !== w.chat_id)
           throw new WheelError("This raffle is closed.");
         if (!db.getEntryCount(raffle.id)) throw new WheelError("Wait for the first raffle entry.");
+        w.title = raffle.title;
+        w.prize = parsePrizes(raffle).join(" · ");
+      } else if (w.previous_id) {
+        if (w.verify) await verifyRoster(api, w.chat_id, JSON.parse(w.roster));
       } else {
+        w.title = optionalField(req.title, "title", 80);
+        w.prize = optionalField(req.prize, "prize", 128);
         if (!Array.isArray(req.entries) || req.entries.length < 2 || req.entries.length > 500)
           throw new WheelError("Add 2 to 500 names.");
         const ids = new Set<number>();
@@ -176,13 +204,16 @@ export function createWheelApi(api: Api, botName: string, token: string) {
         throw new WheelError("Couldn't post to this topic. Check the bot's permissions and try again.", 502);
       }
       db.getDb()
-        .prepare("UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=? WHERE id=?")
-        .run(messageId, w.roster, w.tag, w.verify, hostId, w.id);
+        .prepare(
+          "UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=?,host_name=?,title=?,prize=? WHERE id=?",
+        )
+        .run(messageId, w.roster, w.tag, w.verify, hostId, w.host_name, w.title, w.prize, w.id);
       // Save the invitation before pinning. Retrying a failed pin must never
       // send a second message. Only the pin requests an alert when enabled.
       if (pin) {
         try {
           await api.pinChatMessage(w.chat_id, messageId, { disable_notification: !notify });
+          db.getDb().prepare("UPDATE live_wheels SET pinned=1 WHERE id=?").run(w.id);
         } catch {
           return "Invitation posted quietly. Couldn’t pin it. Check the bot’s Pin Messages permission.";
         }
@@ -196,7 +227,7 @@ export function createWheelApi(api: Api, botName: string, token: string) {
     try {
       const userId = telegramUser(token, req?.initData);
       if (typeof req.id !== "string" || !/^[a-zA-Z0-9_-]{24}$/.test(req.id)) throw rejected();
-      const w = wheelById(req.id);
+      let w = wheelById(req.id);
       if (!w) throw new WheelError("This wheel has expired.", 404);
       const owner = userId === w.host_id;
       const mutation = req.action !== "state";
@@ -211,6 +242,14 @@ export function createWheelApi(api: Api, botName: string, token: string) {
       )
         throw new WheelError("You don't have access to this wheel.", 403);
 
+      // Management checks are asynchronous. Re-read before acting on a draft
+      // that another session may already have invited, spun or cancelled.
+      w = wheelById(req.id);
+      if (!w) throw new WheelError("This wheel has expired.", 404);
+      if (mutation && w.host_id !== userId && !(w.raffle_id && !w.message_id))
+        throw new WheelError("Only the host can manage this wheel.", 403);
+      if (w.cancelled_ms && mutation && req.action !== "cancel")
+        throw new WheelError("This wheel was cancelled.", 410);
       let notice;
       switch (req.action) {
         case "state":
@@ -222,6 +261,14 @@ export function createWheelApi(api: Api, botName: string, token: string) {
             throw new WheelError("This list is locked.");
           return await search(w, userId, req.query);
         case "invite":
+          notice = await invite(w, req, userId);
+          break;
+        case "cancel":
+          if (issuing.has(w.id)) throw new WheelError("Wait for the invitation to finish.", 409);
+          if (!w.cancelled_ms) notice = await closeInvitation(api, botName, cancelWheel(w.id));
+          break;
+        case "respin":
+          w = prepareRespin(w);
           notice = await invite(w, req, userId);
           break;
         case "spin":

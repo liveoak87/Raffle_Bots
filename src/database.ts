@@ -249,6 +249,20 @@ function migrateDatabase(): void {
   const winnerColumns = tableInfo("raffle_winners").map((c) => c.name);
   const botGroupsColumns = tableInfo("bot_groups").map((c) => c.name);
   const userAdminGroupColumns = tableInfo("user_admin_groups").map((c) => c.name);
+  const wheelColumns = tableInfo("live_wheels").map((c) => c.name);
+  for (const [key, type] of Object.entries({
+    title: "TEXT NOT NULL DEFAULT ''",
+    prize: "TEXT NOT NULL DEFAULT ''",
+    host_name: "TEXT NOT NULL DEFAULT ''",
+    pinned: "INTEGER NOT NULL DEFAULT 0",
+    cancelled_ms: "INTEGER",
+    previous_id: "TEXT",
+    round: "INTEGER NOT NULL DEFAULT 1",
+  })) {
+    if (!wheelColumns.includes(key)) getDb().exec(`ALTER TABLE live_wheels ADD COLUMN ${key} ${type}`);
+  }
+  getDb().exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wheel_followup ON live_wheels(previous_id)
+    WHERE previous_id IS NOT NULL AND cancelled_ms IS NULL`);
 
   if (!botGroupsColumns.includes("timezone")) {
     getDb().exec("ALTER TABLE bot_groups ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");

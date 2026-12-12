@@ -2,7 +2,8 @@ import { InlineKeyboard, type Api, type Context } from "grammy";
 import * as db from "./database";
 import { getGroupManagementAccess } from "./access";
 import { escapeHtml, formatWinnersMessage } from "./helpers";
-import { sendWinnerPost } from "./banners";
+import { sendWinnerPost, withBanner } from "./banners";
+import { parsePrizes } from "./types";
 import { enqueueOnce } from "./jobs";
 import { newWheel, roster, wheelById, WheelError, type Wheel } from "./liveWheel";
 
@@ -92,21 +93,94 @@ export async function wheelStart(ctx: Context, id: string) {
   });
 }
 
+function plain(value: string, limit: number) {
+  const chars = Array.from(value);
+  const text = chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : value;
+  return escapeHtml(text).replaceAll("@", "@\u200b");
+}
+
+function caption(w: Wheel, winner?: string) {
+  const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : undefined;
+  const prize = raffle ? parsePrizes(raffle).join(" · ") : w.prize;
+  const count = raffle?.max_winners ?? 1;
+  const lines = ["🎡 <b>" + plain(raffle?.title || w.title || "Live wheel draw", 80) + "</b>"];
+  if (w.round > 1) lines.push("↻ Respin · Round " + w.round);
+  lines.push("");
+  if (prize)
+    lines.push(
+      "🎁 <b>Prize" +
+        (raffle?.prizes && parsePrizes(raffle).length > 1 ? "s" : "") +
+        "</b> · " +
+        plain(prize, 128),
+    );
+  if (winner) {
+    lines.push("🏆 <b>Winner</b> · " + winner, "", "🎉 Congratulations!");
+  } else if (w.cancelled_ms) {
+    lines.push("This wheel was cancelled. No winner was drawn.");
+  } else {
+    lines.push(
+      "👥 <b>Participants</b> · " + (raffle && !w.start_ms ? db.getEntryCount(raffle.id) : roster(w).length),
+      "🏆 <b>Winners</b> · " + count,
+    );
+    if (w.host_name) lines.push("", "<i>Hosted by " + plain(w.host_name, 60) + "</i>");
+    lines.push(
+      "",
+      w.start_ms ? "🎉 Draw complete. Watch the replay below." : "Tap below to watch the draw live.",
+    );
+  }
+  return lines.join("\n");
+}
+
 export async function postInvitation(api: Api, botName: string, w: Wheel, silent = false) {
-  const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : null;
-  const title = raffle ? escapeHtml(raffle.title) : "Live wheel draw";
-  const subtitle = raffle ? "Watch the raffle draw live." : roster(w).length + " names on the wheel.";
-  const msg = await api.sendMessage(
-    w.chat_id,
-    "🎡 <b>" + title + "</b>\n\n" + subtitle + " Tap below to join the audience.",
-    {
+  const msg = await withBanner("wheel_open", (photo) =>
+    api.sendPhoto(w.chat_id, photo, {
+      caption: caption(w),
       parse_mode: "HTML",
       disable_notification: silent,
       ...(w.thread_id ? { message_thread_id: w.thread_id } : {}),
       reply_markup: new InlineKeyboard().url("🎡 Watch live draw", watchUrl(botName, w.id)),
-    },
+    }),
   );
   return msg.message_id;
+}
+
+export async function closeInvitation(api: Api, botName: string, w: Wheel) {
+  const messageId = w.message_id;
+  if (!messageId) return;
+  const markup = {
+    reply_markup: w.cancelled_ms
+      ? { inline_keyboard: [] }
+      : new InlineKeyboard().url("🎡 Replay draw", watchUrl(botName, w.id)),
+  };
+  let notice;
+  try {
+    await withBanner("wheel_closed", (media) =>
+      api.editMessageMedia(
+        w.chat_id,
+        messageId,
+        {
+          type: "photo",
+          media,
+          caption: caption(w),
+          parse_mode: "HTML",
+        },
+        markup,
+      ),
+    );
+  } catch {
+    // Preserve replay access even if Telegram no longer permits replacing this photo.
+    await api.editMessageReplyMarkup(w.chat_id, messageId, markup).catch(() => {});
+    notice = "Couldn’t update the group banner.";
+  }
+  if (w.pinned) {
+    try {
+      await api.unpinChatMessage(w.chat_id, messageId);
+      db.getDb().prepare("UPDATE live_wheels SET pinned=0 WHERE id=?").run(w.id);
+    } catch {
+      notice = "Couldn’t unpin the invitation.";
+    }
+  }
+  return notice;
 }
 
 export async function announceWheel(api: Api, botName: string, id: string) {
@@ -129,16 +203,18 @@ export async function announceWheel(api: Api, botName: string, id: string) {
     enqueueOnce("notify_winners", { raffleId: raffle.id });
   } else {
     const winner = roster(w)[JSON.parse(w.outcomes!)[0].index];
-    const label = escapeHtml(winner.name).replaceAll("@", "@\u200b");
+    const label = plain(winner.name, 128);
     const mention =
       w.tag && winner.userId ? '<a href="tg://user?id=' + winner.userId + '">' + label + "</a>" : label;
     const send = (thread: number | null) =>
-      api.sendMessage(w.chat_id, "🏆 <b>Wheel winner</b>\n\n🎉 " + mention, {
-        parse_mode: "HTML",
-        ...(thread ? { message_thread_id: thread } : {}),
-        link_preview_options: { is_disabled: true },
-        reply_markup: new InlineKeyboard().url("Replay draw", watchUrl(botName, id)),
-      });
+      withBanner("wheel_drawn", (photo) =>
+        api.sendPhoto(w.chat_id, photo, {
+          caption: caption(w, mention),
+          parse_mode: "HTML",
+          ...(thread ? { message_thread_id: thread } : {}),
+          reply_markup: new InlineKeyboard().url("Replay draw", watchUrl(botName, id)),
+        }),
+      );
     try {
       await send(w.thread_id);
     } catch (e) {
@@ -147,10 +223,6 @@ export async function announceWheel(api: Api, botName: string, id: string) {
     }
   }
   db.getDb().prepare("UPDATE live_wheels SET posted=1 WHERE id=?").run(id);
-  if (w.message_id)
-    await api
-      .editMessageReplyMarkup(w.chat_id, w.message_id, {
-        reply_markup: new InlineKeyboard().url("🎡 Replay draw", watchUrl(botName, id)),
-      })
-      .catch(() => {});
+  const notice = await closeInvitation(api, botName, w);
+  if (notice) console.warn(notice);
 }

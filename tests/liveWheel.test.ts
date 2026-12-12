@@ -7,7 +7,10 @@ import { createWheelApi, telegramUser } from "../src/wheelApi";
 import { announceWheel, wheelLaunch, wheelStart, watchUrl } from "../src/wheelTelegram";
 import { sendWinnerPost } from "../src/banners";
 
-vi.mock("../src/banners", () => ({ sendWinnerPost: vi.fn() }));
+vi.mock("../src/banners", async (original) => ({
+  ...(await original<typeof import("../src/banners")>()),
+  sendWinnerPost: vi.fn(),
+}));
 
 const chat = -1000000000222;
 const token = "mock-token";
@@ -30,6 +33,11 @@ const api = {
     user: { id, first_name: "Member " + id, username: "person" + id, is_bot: false },
   })),
   sendMessage: send,
+  sendPhoto: vi.fn(async (chat: number, _image: unknown, opts: { caption: string }) =>
+    send(chat, opts.caption, opts),
+  ),
+  editMessageMedia: vi.fn(async () => true),
+  unpinChatMessage: vi.fn(async () => true),
   pinChatMessage: pinMessage,
   editMessageReplyMarkup: vi.fn(async () => true),
 } as unknown as Api;
@@ -136,7 +144,7 @@ describe("live Telegram wheels", () => {
 
   it("limits drafts and controls to authorized hosts and viewing to the group", async () => {
     const { id } = newWheel(chat, null, 1);
-    for (const action of ["state", "search", "import", "invite", "spin"])
+    for (const action of ["state", "search", "import", "invite", "spin", "cancel", "respin"])
       expect(await call(id, action, 2)).toMatchObject({ status: 403 });
     expect(await call(id, "invite", 1, { entries: names })).toMatchObject({ phase: "waiting" });
     expect(await call(id, "state", 2)).toMatchObject({ host: false, phase: "waiting" });
@@ -155,6 +163,137 @@ describe("live Telegram wheels", () => {
     expect(await call(id, "state", 2)).toMatchObject({ status: 403 });
     db.setGroupAccessMode(chat, "all_admins");
     expect(await call(id, "state", 2)).toMatchObject({ host: true });
+  });
+
+  it("saves the prize, captions the photos and preserves each result across respins", async () => {
+    const { id } = newWheel(chat, 22, 1);
+    const prize = "Tea & <coffee>";
+    const title = "Friday @club";
+    expect(await call(id, "invite", 1, { entries: names, prize: "x".repeat(129) })).toMatchObject({
+      status: 400,
+    });
+    expect(await call(id, "invite", 1, { entries: names, prize, title })).toMatchObject({ prize, title });
+    expect(await call(id, "state", 2)).toMatchObject({ prize, title });
+    expect(api.sendPhoto).toHaveBeenCalledOnce();
+    const text = send.mock.calls[0][1];
+    expect(text).toContain("Tea &amp; &lt;coffee&gt;");
+    expect(text).toContain("Hosted by Test &amp; example");
+    expect(text).not.toContain("@club");
+    expect(await call(id, "respin")).toMatchObject({ status: 400 });
+    const first = commitSpin(id);
+    expect(await call(id, "cancel")).toMatchObject({ status: 409 });
+    vi.setSystemTime(first.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    expect(send.mock.calls[1][1]).toContain("Tea &amp; &lt;coffee&gt;");
+    expect(api.editMessageMedia).toHaveBeenCalledWith(
+      chat,
+      123,
+      expect.objectContaining({
+        type: "photo",
+        caption: expect.stringContaining("Draw complete"),
+      }),
+      expect.objectContaining({
+        reply_markup: expect.objectContaining({
+          inline_keyboard: [[expect.objectContaining({ url: watchUrl("testbot", id) })]],
+        }),
+      }),
+    );
+    const result = wheelView(first, true);
+    expect(result.winners![0].prize).toBe(prize);
+    expect(await call(id, "respin", 2)).toMatchObject({ status: 403 });
+    status.set(1, "member");
+    expect(await call(id, "respin")).toMatchObject({ status: 403 });
+    status.set(1, "creator");
+    await Promise.all([call(id, "respin"), call(id, "respin")]);
+    const second = await call(id, "respin", 1, { entries: names, prize: "changed" });
+    if (!("id" in second)) throw Error("missing respin");
+    expect(second).toMatchObject({ phase: "waiting", round: 2, title, prize, topic: "Topic 22" });
+    expect(second.id).not.toBe(id);
+    expect(second.entries).toEqual([names[1 - result.target!]].map((e) => ({ ...e, weight: 1 })));
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2][1]).toContain("Round 2");
+    const last = commitSpin(second.id);
+    vi.setSystemTime(last.reveal_ms!);
+    await announceWheel(api, "testbot", last.id);
+    expect(await call(last.id, "respin")).toMatchObject({ status: 400 });
+    expect(await call(id, "state", 2)).toMatchObject({
+      nextId: last.id,
+      winners: result.winners,
+      entries: result.entries,
+    });
+  });
+
+  it("holds the original linked roster across failed, cancelled and successive respins", async () => {
+    const r = raffle();
+    db.addEntry(r.id, 4, "person4", "Member 4");
+    const { id } = newWheel(chat, null, 1);
+    const imported = await call(id, "import", 1, { sources: [r.id] });
+    if (!("matches" in imported) || !imported.matches) throw Error("missing participants");
+    const entries = imported.matches.map(({ ticket }) => ({ ticket, name: "Sam" }));
+    await call(id, "invite", 1, { entries, verify: true, tag: false });
+    const drawAndPublish = async (wheel: string) => {
+      const result = commitSpin(wheel);
+      vi.setSystemTime(result.reveal_ms!);
+      await announceWheel(api, "testbot", wheel);
+      return JSON.parse(result.roster)[JSON.parse(result.outcomes!)[0].index].userId;
+    };
+    const first = await drawAndPublish(id);
+    send.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await call(id, "respin")).toMatchObject({ status: 502 });
+    const openRound = async (previous: string) => {
+      const next = await call(previous, "respin", 1, { entries: names, tag: true, verify: false });
+      if (!("id" in next)) throw Error("missing respin");
+      const wheel = wheelById(next.id)!;
+      expect(wheel).toMatchObject({ verify: 1, tag: 0, previous_id: previous });
+      return next;
+    };
+    const cancelled = await openRound(id);
+    await call(cancelled.id, "cancel");
+    const second = await openRound(id);
+    expect(second.id).not.toBe(cancelled.id);
+    expect(second.entries).toHaveLength(2);
+    const another = await drawAndPublish(second.id);
+    const last = await openRound(second.id);
+    expect(last.entries).toHaveLength(1);
+    const third = await drawAndPublish(last.id);
+    expect([first, another, third].sort()).toEqual([2, 3, 4]);
+    expect(await call(last.id, "respin")).toMatchObject({ status: 400 });
+  });
+
+  it("cancels a draft or a pinned wheel without a winner and cannot restart a cancelled link", async () => {
+    const draft = newWheel(chat, null, 1);
+    expect(await call(draft.id, "cancel")).toMatchObject({ phase: "cancelled" });
+    expect(await call(draft.id, "invite", 1, { entries: names })).toMatchObject({ status: 410 });
+    expect(send).not.toHaveBeenCalled();
+    const { id } = newWheel(chat, null, 1);
+    await call(id, "invite", 1, { entries: names, pin: true });
+    expect(await call(id, "cancel", 2)).toMatchObject({ status: 403 });
+    expect(await call(id, "cancel")).toMatchObject({ phase: "cancelled" });
+    expect(await call(id, "cancel")).toMatchObject({ phase: "cancelled" });
+    expect(await call(id, "state", 2)).toMatchObject({ phase: "cancelled", entries: [] });
+    expect(api.unpinChatMessage).toHaveBeenCalledExactlyOnceWith(chat, 123);
+    expect(api.editMessageMedia).toHaveBeenCalledWith(
+      chat,
+      123,
+      expect.objectContaining({
+        caption: expect.stringContaining("cancelled"),
+      }),
+      expect.objectContaining({ reply_markup: expect.objectContaining({ inline_keyboard: [] }) }),
+    );
+    expect(() => commitSpin(id)).toThrow("cancelled");
+    expect(await call(id, "spin")).toMatchObject({ status: 410 });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("cancelling a live presentation leaves the linked raffle open", async () => {
+    const r = raffle();
+    const { id } = newWheel(chat, null, 1, r.id);
+    expect(await call(id, "invite", 1, { prize: "changed" })).toMatchObject({ prize: "A · B" });
+    await call(id, "cancel");
+    expect(spinInvitedRaffle(r.id)).toBe(false);
+    expect(db.getRaffleById(r.id)?.status).toBe("open");
+    expect(db.getEntryCount(r.id)).toBe(2);
+    expect(newWheel(chat, null, 1, r.id).id).not.toBe(id);
   });
 
   it("imports only the five newest eligible lists in this group and preserves linked accounts", async () => {

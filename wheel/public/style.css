@@ -174,20 +174,52 @@ small {
   justify-items: center;
   align-content: start;
   text-align: center;
-  padding: 22px 0 17px;
+  padding: 26px 0 18px;
   min-width: 0;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+  border-radius: 22px;
+  color: #fff;
+  background:
+    linear-gradient(67deg, transparent 17%, #304ee53d 21%, transparent 28%),
+    linear-gradient(-67deg, transparent 17%, #623ae348 21%, transparent 28%),
+    radial-gradient(ellipse at 50% 45%, #3d2184, transparent 63%),
+    linear-gradient(#060927, #111745 68%, #080f2a);
+  box-shadow: inset 0 0 0 1px #977bd944;
+}
+.stage p { color: #c5cdea }
+.stage #unlock { color: #8bd6ff }
+#award {
+  max-width: 95%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: -9px 0 22px;
+  font-size: 17px;
+  font-weight: 650;
+  color: #ffda87;
 }
 .wheel {
   position: relative;
-  width: min(76vw, 35svh, 320px);
+  width: min(72vw, 31svh, 310px);
   aspect-ratio: 1;
   border-radius: 50%;
   box-shadow:
-    0 10px 30px #00183733,
-    0 0 0 2px #ffcd70,
-    0 0 0 6px #203552;
+    0 0 0 2px #ffe8a1,
+    0 0 0 9px #b86613,
+    0 0 0 11px #ffcf72,
+    0 8px 32px #7c38ffac;
   background: #192f4b;
   isolation: isolate;
+}
+.wheel:before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border: 5px dotted #fff2b8;
+  filter: drop-shadow(0 0 3px #fff3b4);
+  border-radius: 50%;
 }
 .rotor {
   position: absolute;
@@ -253,12 +285,13 @@ canvas {
 }
 .won #headline {
   font-size: 28px;
-  color: var(--gold);
+  color: #ffdb81;
 }
 .won .wheel {
   box-shadow:
-    0 0 0 3px #ffcd70,
-    0 0 0 7px #233551,
+    0 0 0 2px #fff5be,
+    0 0 0 9px #d9811c,
+    0 0 0 11px #ffcf72,
     0 0 40px #ffc95688;
 }
 #prizes {
@@ -322,8 +355,8 @@ small {
   font-size: 14px;
 }
 #notificationHint { font-size: 13px; padding: 0 0 14px }
-body:has(#picker[open]) { overflow: hidden }
-#picker {
+body:has(dialog[open]) { overflow: hidden }
+dialog {
   width: min(440px, calc(100vw - 24px));
   max-height: min(85dvh, 720px);
   border: 0;
@@ -333,8 +366,31 @@ body:has(#picker[open]) { overflow: hidden }
   color: var(--ink);
   box-shadow: 0 18px 80px #03172a44;
 }
-#picker::backdrop { background: #04112888; backdrop-filter: blur(3px) }
-#picker h2 { font-size: 21px }
+dialog::backdrop { background: #04112888; backdrop-filter: blur(3px) }
+dialog h2 { font-size: 21px }
+#confirm { padding: 22px 20px 8px }
+#confirmBody { font-size: 15px; margin: 10px 0; overflow-wrap: anywhere }
+#proceed { margin: 16px 0 4px }
+#back { width: 100% }
+#cancelWheel { color: var(--error); font-size: 14px; margin-top: 3px }
+#setup label { justify-content: start; font-weight: 600; border-bottom: 1px solid var(--edge); min-height: 50px }
+#setup svg { color: var(--gold); width: 18px }
+#setup input {
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  cursor: text;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 5px;
+  min-width: 0;
+  flex: 1;
+  height: 40px;
+  margin-left: 5px;
+}
+#setup input::placeholder { color: var(--muted); opacity: 1 }
 #cancelImport { font-size: 25px; width: 44px; margin-right: -10px; color: var(--muted) }
 #importDesc { margin: 3px 0 6px }
 #selectAll { font-size: 14px }
@@ -506,7 +562,7 @@ input {
 input:checked {
   background: #1481d7;
 }
-input:before {
+input[type="checkbox"]:before {
   content: "";
   display: block;
   width: 20px;
@@ -532,6 +588,11 @@ input:checked:before {
   margin-bottom: 9px;
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+@media (max-width: 779px) {
+  .panel:has(input[type="text"]:focus, textarea:focus) #actions {
+    position: static;
+  }
 }
 #error,
 #connection {
@@ -582,6 +643,8 @@ input:checked:before {
   .stage {
     position: sticky;
     top: 24px;
+    margin: 0;
+    padding: 38px 0 26px;
   }
   .wheel {
     width: min(36vw, 50svh, 380px);
@@ -595,7 +658,7 @@ input:checked:before {
     width: min(55vw, 31svh);
   }
   .stage {
-    padding: 16px 0 12px;
+    padding: 22px 0 12px;
   }
   .caption {
     margin-top: 16px;
@@ -609,3 +672,5 @@ input:checked:before {
     transition: none !important;
   }
 }
+.primary.secondary { background: var(--soft); color: var(--accent) }
+.primary.danger { background: #c53239 }

@@ -4,6 +4,8 @@ The group owner or an [authorized admin](src/access.ts) sends `/wheel` in the cu
 
 ## 1. Add people
 
+Custom draws can include a **Prize** (128 characters) and **Title** (80 characters). Both are optional. Inviting the group locks the prize, title and list. Draws launched from an existing raffle keep that raffle’s own title and prizes.
+
 - **Search or paste names.** Type a name or @username to see group matches. Tap a member to add them and link their Telegram account. Keep the field ready for the next person.
 - **Add names as written.** Type a single name or paste a list, one per line. Show how many will be added. A name can stay on the wheel without an account. Tap **Link** beside it to pick the right person later.
 - **Import from recent raffles.** Choose any of the five newest open or drawn raffles with visible entries from this group. Select several or tap **Select all**. Each Telegram account gets a single linked spot on the custom wheel. The newest display name wins. Already linked accounts are skipped. Pasted names stay independent until linked. **Undo** removes only the last import.
@@ -24,6 +26,13 @@ Under **Draw options**, **Auto-pin invitation** defaults off and **Notify member
 The host taps **Spin**. Everyone watching sees the same countdown, spin and winner. Show the winning name clearly, then post the result in the topic. Mention linked winners when enabled. Display unlinked names as plain text. **Replay** shows the same result.
 
 The wheel starts at about 5.8 turns per second and slows continuously to the selected slice. The pointer clicks as boundaries pass it. The speaker button remembers the device's mute preference. Viewers can tap **Tap for sound** to enable audio on phones that require a gesture.
+
+## 4. Manage the wheel
+
+- **Cancel wheel** asks for confirmation before discarding a draft or closing a waiting invitation. It is available until the countdown starts. Cancelling the live presentation of a regular raffle leaves the raffle open.
+- **Respin** becomes available to the authorized host after a custom wheel posts its winner. It opens another invitation in the same topic with the same prize and the previous winners removed. Linked accounts are distinguished by Telegram ID. Matching unlinked names are removed together, ignoring case. The host chooses whether to pin or notify again, then taps **Spin** when ready. Regular raffles retain their original results.
+- Each round has its own **Replay**. People watching the previous result can also open the next round. Only the host can start it.
+- The [wheel banners](wheel/ARTWORK.md) show the live, closed and winner states. When a round finishes or is cancelled, the bot updates its invitation in place and removes its own automatic pin.
 
 ## Behind the scenes
 

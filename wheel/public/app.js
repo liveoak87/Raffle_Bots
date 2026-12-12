@@ -12,7 +12,7 @@ const pointer = $(".pointer");
 let pegs = [],
   lastPeg = 0,
   lastFlick = 0;
-const colors = ["#2078be", "#674db6", "#ba4b58", "#097f80", "#405eac", "#a35725", "#217559", "#964a97"];
+const colors = ["#2048bc", "#8721b6", "#037b87", "#bd2548", "#c66a0e", "#3634bb", "#087966", "#ad2579"];
 const initials = (name) => Array.from(name)[0]?.toUpperCase() || "·";
 const editing = () => state?.phase === "draft" && !state.raffle;
 const entries = () => (editing() ? draft : state?.entries || []);
@@ -100,7 +100,7 @@ function paintWheel(rows) {
     ctx.fillStyle = colors[i % colors.length];
     ctx.fill();
     ctx.lineWidth = count > 80 ? 1 : 4;
-    ctx.strokeStyle = "#f4faff6b";
+    ctx.strokeStyle = "#ffe199bc";
     ctx.stroke();
     ctx.save();
     ctx.rotate(angle + delta / 2);
@@ -427,6 +427,9 @@ $("#verify").onchange = () => {
 };
 $("#tag").onchange = controls;
 $("#pin").onchange = $("#notify").onchange = controls;
+$("#drawTitle").oninput = () => {
+  $("#title").textContent = $("#drawTitle").value.trim() || "Wheel draw";
+};
 function controls() {
   const rows = entries();
   const mode = state?.phase;
@@ -434,7 +437,15 @@ function controls() {
   const ready = mode === "waiting";
   const reset = mode === "done" && !replay;
   const edit = editing();
-  $("#editor").hidden = $("#customOptions").hidden = !edit;
+  $("#setup").hidden = $("#editor").hidden = $("#customOptions").hidden = !edit;
+  $("#award").hidden = !state?.prize || reset || mode === "cancelled";
+  $("#cancelWheel").hidden = !(state?.host && (invite || ready));
+  $("#cancelWheel").disabled = pending;
+  const again = $("#respin");
+  again.hidden = !reset || !(state.nextId || (state.host && state.remaining));
+  again.disabled = pending || (!state.nextId && !state.posted);
+  again.textContent = state?.nextId ? "Open round " + (state.round + 1) : "Respin";
+  action.classList.toggle("secondary", !again.hidden);
   $("details").hidden = !(state?.host && invite);
   $("#import").hidden = !results.hidden;
   $("#notificationHint").textContent = !$("#notify").checked
@@ -448,17 +459,26 @@ function controls() {
   const missing = edit && $("#verify").checked ? rows.filter((e) => !e.ticket).length : 0;
   const typing = edit && (!results.hidden || !!linking);
   action.disabled = pending || !!missing || typing || (mode !== "done" && rows.length < (edit ? 2 : 1));
-  action.textContent = pending
-    ? invite
-      ? "Inviting…"
-      : "Starting…"
-    : reset
-      ? "↻  Replay draw"
-      : invite
-        ? "Invite group"
-        : "Spin";
+  action.textContent =
+    pending && !reset
+      ? pending === "cancel"
+        ? "Cancelling…"
+        : invite
+          ? "Inviting…"
+          : "Starting…"
+      : reset
+        ? "↻  Replay"
+        : invite
+          ? "Invite group"
+          : "Spin";
   $("#hint").textContent = reset
-    ? ""
+    ? state.host && !state.raffle && !state.nextId
+      ? !state.remaining
+        ? "Everyone has won."
+        : !state.posted
+          ? "Posting the winner…"
+          : "Respin excludes previous winners."
+      : ""
     : ready
       ? "Everyone watching will see the same spin."
       : typing
@@ -470,32 +490,51 @@ function controls() {
             : !rows.length
               ? "Waiting for the first entry."
               : "Invitation goes to " + destination() + ".";
-  for (const control of document.querySelectorAll("#editor button,textarea,#list button,details input,#undo"))
-    control.disabled = pending;
+  for (const control of document.querySelectorAll(
+    "#setup input,#editor button,textarea,#list button,details input,#undo",
+  ))
+    control.disabled = !!pending;
 }
 
 function view(next) {
   if (next.now < lastVersion) return;
   wheelLaunch.finish();
+  if (next.id && next.id !== id) {
+    id = next.id;
+    currentPhase = null;
+    $(".stage").classList.remove("won");
+    $("#prizes").hidden = true;
+    rotate(0);
+  }
   state = next;
   $("#title").textContent = state.title;
-  $("#place").textContent = destination();
-  $(".panel").hidden = false;
+  $("#place").textContent = destination() + (state.round > 1 ? " · Round " + state.round : "");
+  $("#award span").textContent = state.prize || "";
+  $(".panel").hidden = state.phase === "cancelled";
   $("#connection").hidden = true;
   $("#phase").hidden = false;
   if (currentPhase !== state.phase) {
     currentPhase = state.phase;
     note(state.notice);
     selected = null;
-    $("#phase").textContent = { draft: "Preview", waiting: "Live", spinning: "Live", done: "Result" }[
-      state.phase
-    ];
+    $("#confirm").close();
+    $("#phase").textContent = {
+      draft: "Preview",
+      waiting: "Live",
+      spinning: "Live",
+      done: "Result",
+      cancelled: "Closed",
+    }[state.phase];
     $("#phase").classList.toggle("live", ["spinning", "waiting"].includes(state.phase));
     if (state.phase === "waiting" || state.phase === "spinning") {
+      $("#list").scrollTop = 0;
       window.scrollTo({ top: 0, behavior: "instant" });
     }
-    if (state.phase === "draft" && !state.raffle) {
-      caption("Who’s on the wheel?", "Find a member or paste one name per line.");
+    if (state.phase === "cancelled") {
+      window.scrollTo({ top: 0, behavior: "instant" });
+      caption("Wheel cancelled", state.notice || "No winner was drawn. You can close this window.");
+    } else if (state.phase === "draft" && !state.raffle) {
+      caption("Set up your draw", "Choose a prize or just draw a name.");
     } else if (state.phase === "waiting" || state.phase === "draft") {
       let time = state.endsAt
         ? " Draws at " +
@@ -604,10 +643,16 @@ function playAgain() {
   animate();
 }
 
+function finished() {
+  if (state?.phase === "cancelled") return true;
+  if (state?.phase !== "done") return false;
+  // Let live spectators join a follow-up from the result, preserving the original replay.
+  return state.raffle || !!state.nextId || performance.now() + clockOffset > state.reveal + 180000;
+}
 function schedule(delay) {
   clearTimeout(timer);
-  if (paused || state?.phase === "done" || (state?.phase === "draft" && !state.raffle)) return;
-  let ms = 1350;
+  if (paused || finished() || (state?.phase === "draft" && !state.raffle)) return;
+  let ms = state?.phase === "done" && state.posted ? 7000 : 1350;
   if (state?.phase === "spinning") {
     const now = performance.now() + clockOffset;
     const due = state.target == null ? state.start + 2900 : state.reveal;
@@ -625,41 +670,84 @@ function fail(message) {
   caption("Open in Telegram", message);
 }
 async function refresh() {
-  if (pending || paused || state?.phase === "done") return;
+  if (pending || paused || finished()) return;
+  const requestedId = id;
   try {
     const next = await request("state");
-    if (pending || replay) return;
-    view(next);
+    if (pending || requestedId !== id) return;
+    if (!replay) view(next);
     schedule();
   } catch (e) {
-    if (pending) return;
+    if (pending || requestedId !== id) return;
     if ([401, 403, 404, 410].includes(e.status)) return fail(e.message);
     $("#connection").textContent = "Reconnecting…";
     $("#connection").hidden = false;
     schedule(2200);
   }
 }
-action.onclick = async () => {
+const confirmation = $("#confirm");
+function confirmChange(kind) {
+  if (pending || !state?.host) return;
+  const cancel = kind === "cancel";
+  $("#confirmTitle").textContent = cancel ? "Cancel this wheel?" : "Draw a new winner?";
+  $("#confirmBody").textContent = cancel
+    ? (state.phase === "draft"
+        ? "This draft will be discarded."
+        : "The group invitation will close without a winner.") +
+      (state.raffle ? " The raffle will stay open." : "")
+    : "Round " +
+      (state.round + 1) +
+      " will open in " +
+      destination() +
+      " with " +
+      state.remaining +
+      (state.remaining === 1 ? " name" : " names") +
+      " left. Previous winners sit out. Tap Spin when everyone’s ready.";
+  $("#roundOptions").hidden = cancel;
+  $("#proceed").textContent = cancel ? "Cancel wheel" : "Invite group";
+  $("#proceed").classList.toggle("danger", cancel);
+  $("#proceed").onclick = () => {
+    confirmation.close();
+    submitChange(kind);
+  };
+  confirmation.showModal();
+}
+$("#back").onclick = () => confirmation.close();
+$("#cancelWheel").onclick = () => confirmChange("cancel");
+$("#respin").onclick = () => (state.nextId ? submitChange("state") : confirmChange("respin"));
+action.onclick = () => {
   if (pending || !state) return;
   wheelSound.enable();
   if (state.phase === "done") return playAgain();
-  pending = true;
+  submitChange(state.phase === "draft" ? "invite" : "spin");
+};
+async function submitChange(kind) {
+  if (pending) return;
+  pending = kind;
   clearTimeout(timer);
   note();
   controls();
   try {
-    const body = editing()
-      ? {
-          entries: draft.map(({ name, ticket }) => ({ name, ticket })),
-          tag: $("#tag").checked,
-          verify: $("#verify").checked,
-        }
-      : {};
-    if (state.phase === "draft") {
+    const body =
+      kind === "invite" && editing()
+        ? {
+            title: $("#drawTitle").value.trim(),
+            prize: $("#prize").value.trim(),
+            entries: draft.map(({ name, ticket }) => ({ name, ticket })),
+            tag: $("#tag").checked,
+            verify: $("#verify").checked,
+          }
+        : {};
+    if (kind === "invite") {
       body.pin = $("#pin").checked;
       body.notify = $("#notify").checked;
+    } else if (kind === "respin") {
+      body.pin = $("#repin").checked;
+      body.notify = $("#renotify").checked;
+    } else if (kind === "state") {
+      body.id = state.nextId;
     }
-    const next = await request(state.phase === "draft" ? "invite" : "spin", body);
+    const next = await request(kind, body);
     haptic();
     view(next);
   } catch (e) {
@@ -669,7 +757,7 @@ action.onclick = async () => {
     controls();
     schedule();
   }
-};
+}
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state && !editing()) refresh();

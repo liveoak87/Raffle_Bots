@@ -5,12 +5,15 @@ import type { Api } from "grammy";
 import { InputFile, InlineKeyboard } from "grammy";
 import { getCachedBannerFileId, setCachedBannerFileId } from "./database";
 
-export type BannerType = "open" | "drawn" | "closed";
+export type BannerType = "open" | "drawn" | "closed" | "wheel_open" | "wheel_closed" | "wheel_drawn";
 
 const BANNER_FILES: Record<BannerType, string> = {
   open: "banner_open.png",
   drawn: "banner_drawn.png",
   closed: "banner_closed.png",
+  wheel_open: "wheel_open.png",
+  wheel_closed: "wheel_closed.png",
+  wheel_drawn: "wheel_drawn.png",
 };
 
 function getAssetPath(filename: string): string {
@@ -21,7 +24,7 @@ function getAssetPath(filename: string): string {
 // a restart reuses the ID and replacing a banner uploads the new artwork.
 const assetHashes = new Map<BannerType, string>();
 
-async function withBanner<T extends true | { message_id: number; photo?: Array<{ file_id: string }> }>(
+export async function withBanner<T extends true | { message_id: number; photo?: Array<{ file_id: string }> }>(
   type: BannerType, post: (source: string | InputFile) => Promise<T>
 ): Promise<T> {
   const file = getAssetPath(BANNER_FILES[type]);

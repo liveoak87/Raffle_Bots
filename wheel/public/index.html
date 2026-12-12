@@ -18,6 +18,9 @@
         <circle cx="9" cy="8" r="4" />
         <path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-17a4 4 0 0 1 0 8m2 3c3 1 4 3 4 6" />
       </symbol>
+      <symbol id="gift" viewBox="0 0 24 24">
+        <path d="M3 8h18v5H3zM5 13v8h14v-8M12 8v13M12 8C3 8 5 2 8 3c2 0 3 3 4 5 1-2 2-5 4-5 3-1 5 5-4 5Z" />
+      </symbol>
     </svg>
     <main>
       <header>
@@ -41,6 +44,9 @@
       </header>
       <div class="layout">
         <section class="stage">
+          <div id="award" hidden>
+            <svg><use href="#gift" /></svg><span></span>
+          </div>
           <div class="wheel">
             <div class="rotor">
               <canvas id="wheel" width="1080" height="1080" aria-label="Wheel of names"></canvas>
@@ -62,6 +68,22 @@
           >
         </section>
         <section class="panel" hidden>
+          <div id="setup" hidden>
+            <label
+              ><svg><use href="#gift" /></svg>Prize<input
+                type="text"
+                id="prize"
+                maxlength="128"
+                placeholder="What can they win?"
+            /></label>
+            <label
+              ><svg><use href="#cup" /></svg>Title<input
+                type="text"
+                id="drawTitle"
+                maxlength="80"
+                placeholder="Wheel draw"
+            /></label>
+          </div>
           <div class="row heading">
             <h2>Participants <small id="count">0</small></h2>
             <span id="stat"></span>
@@ -111,12 +133,26 @@
           <div id="actions" hidden>
             <p role="alert" id="error" hidden></p>
             <p id="hint"></p>
-            <button id="action" class="primary" disabled>Invite group</button>
+            <div class="row">
+              <button id="action" class="primary" disabled>Invite group</button>
+              <button id="respin" class="primary" hidden>Respin</button>
+            </div>
+            <button id="cancelWheel" hidden>Cancel wheel</button>
           </div>
         </section>
       </div>
       <p id="connection" role="status" hidden></p>
     </main>
+    <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmBody"></p>
+      <div id="roundOptions" hidden>
+        <label>Auto-pin invitation<input type="checkbox" id="repin" /></label>
+        <label>Notify members<input type="checkbox" id="renotify" /></label>
+      </div>
+      <button id="proceed" class="primary"></button>
+      <button id="back" autofocus>Go back</button>
+    </dialog>
     <dialog id="picker" aria-labelledby="pickerHeading">
       <div class="row">
         <h2 id="pickerHeading">Recent raffles</h2>

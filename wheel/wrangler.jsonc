@@ -9,5 +9,18 @@
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/", "/api", "/bridge", "/health"] },
   "vars": { "BOT": "rafflebetabot" },
   "durable_objects": { "bindings": [{ "name": "CONNECTIONS", "class_name": "BotConnection" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotConnection"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotConnection"] }],
+  "env": {
+    "production": {
+      "name": "redbeard-wheel",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "raffle-wheel.dundermifflinserver.com", "custom_domain": true }],
+      "build": { "command": "node build.mjs production", "watch_dir": "./public" },
+      "assets": { "directory": "./dist-prod", "binding": "ASSETS", "run_worker_first": ["/", "/api", "/bridge", "/health"] },
+      "vars": { "BOT": "UltimateRaffleBot" },
+      "durable_objects": { "bindings": [{ "name": "CONNECTIONS", "class_name": "BotConnection" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BotConnection"] }]
+    }
+  }
 }

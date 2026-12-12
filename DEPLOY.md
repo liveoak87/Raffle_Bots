@@ -118,35 +118,61 @@ Run this from the repository after the tested changes reach `stable`. The build 
 set -eo pipefail
 git fetch origin stable
 release_commit=$(git rev-parse origin/stable)
-git archive "$release_commit" Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js |
+git archive "$release_commit" Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public/spin.js |
   ssh unraid-cf "docker build -t raffle-bot:$release_commit -"
 ```
 
-### 2. Start the built image
+### 2. Publish the production Mini App
+
+Run from a clean checkout of the same release. The default Worker is dev. Production has a separate hostname, bot username, build directory, secret and Durable Object.
+
+```bash
+cd wheel
+npx wrangler deploy --env production --dry-run
+npx wrangler deploy --env production
+cd ..
+```
+
+Keep the production-only `WHEEL_BRIDGE_SECRET` in the host's mode 0600 `.wheel.env`. Provision the matching Worker secret from `wheel/` with `npx wrangler secret put BRIDGE_SECRET --env production` at setup or rotation. Keep Telegram credentials on the bot server. Set `WHEEL_ORIGIN=https://raffle-wheel.dundermifflinserver.com` and enable `WHEEL_MAIN_APP=1` only after confirming that @UltimateRaffleBot uses that URL in BotFather. Use `0` for private chat launches.
+
+### 3. Start the built image
 
 Production uses the private Telegram Bot API container on the `raffle-telegram-api` Docker network. Check that it is running before replacing the bot. A normal raffle bot deploy keeps the same API endpoint and does not require a Telegram session handoff.
 
 ```bash
-ssh unraid-cf sh -s -- "$release_commit" <<'REMOTE'
-set -eu
+ssh unraid-cf bash -s -- "$release_commit" <<'REMOTE'
+set -euo pipefail
+umask 077
 cd /mnt/user/appdata/raffle-bot
+test -s .wheel.env
 test "$(docker inspect --format '{{.State.Running}}' raffle-telegram-api)" = true
+test "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -Ec '^TELEGRAM_API_(ID|HASH)=.+')" = 2
 docker network inspect raffle-telegram-api >/dev/null
 release_image="raffle-bot:$1"
 docker image inspect "$release_image" >/dev/null
-docker stop -t 15 raffle-bot
-docker rm raffle-bot
+mkdir -p wheel-session wheel-backups
+mkdir "wheel-backups/$1"
+docker stop -t 45 raffle-bot
+cp -a data/raffle.db* "wheel-backups/$1/"
+docker rename raffle-bot "raffle-bot-before-$1"
+docker update --restart=no "raffle-bot-before-$1"
 docker run -d --name raffle-bot --restart unless-stopped \
-  --network raffle-telegram-api --env-file .env \
+  --network raffle-telegram-api --env-file .env --env-file .wheel.env \
+  --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -E '^TELEGRAM_API_(ID|HASH)=') \
   -e TELEGRAM_API_ROOT=http://raffle-telegram-api:8081 -e ADMIN_PORT=8787 \
+  -e WHEEL_SESSION_FILE=/session/bot -v "$PWD/wheel-session:/session" \
   -v /mnt/user/appdata/raffle-bot/data:/data -p 8788:8787 \
   --log-opt max-size=50m --log-opt max-file=1 "$release_image"
 REMOTE
 ```
 
-### 3. Verify and tag the healthy image
+### 4. Verify and tag the healthy image
+
+Wait for the first successful long poll and the Docker health check.
+
 ```bash
-ssh unraid-cf "docker logs raffle-bot --tail 5"
+set -e
+curl -fsS https://raffle-wheel.dundermifflinserver.com/health
 curl -fsS https://raffle-admin.dundermifflinserver.com/health
 ssh unraid-cf sh -s -- "$release_commit" <<'REMOTE'
 set -eu
@@ -166,14 +192,8 @@ curl -fsS https://raffle-admin.dundermifflinserver.com/health
 ```
 
 ## Rollback Production
-```bash
-# On local machine
-git checkout stable
-git revert HEAD
-git push origin stable
 
-# Then rebuild and redeploy using production steps 1–3 above
-```
+Stop the new container, disable its restart policy and rename it. Rename the retained `raffle-bot-before-$release_commit` back to `raffle-bot`, restore `--restart=unless-stopped` and start it on the existing API network. Never run both pollers at once. Verify health before retagging the previous image. Preserve newer data and keep the stopped database snapshot in `wheel-backups/` for recovery. If the Mini App also requires rollback, select the matching production Worker version.
 
 ## Environment Variables (.env)
 

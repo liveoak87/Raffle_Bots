@@ -22,17 +22,22 @@ Git remote `origin` points to `https://github.com/liveoak87/Raffle_Bots.git`.
 | Dev         | `/mnt/user/appdata/raffle-bot-dev/`    | `raffle-bot-dev`  | `raffle-bot-dev`   |
 | Production  | `/mnt/user/appdata/raffle-bot/`        | `raffle-bot`      | `raffle-bot:stable`|
 
-Both have identical structure:
-```
-├── Dockerfile
-├── docker-compose.yml
-├── package.json
-├── package-lock.json
-├── tsconfig.json
-├── src/           ← TypeScript source
-├── assets/        ← Static assets (GIFs, images)
-├── data/          ← Mounted volume for SQLite DB
-└── .env           ← BOT_TOKEN, DATABASE_PATH, etc.
+## Container lifecycle
+
+Use the repository deployment commands below for both new bot images and configuration changes. They run [the same rollout script](scripts/rollout-bot.sh) over SSH. The checkout on the server is left alone. Publishing only the web page or Worker does not replace a Docker container.
+
+1. Build an image from the selected Git commit. Lock the target environment and create the replacement before stopping the running bot.
+2. Stop the old poller, copy and compare the SQLite files under `wheel-backups/`, then start the replacement with the existing data, session and Telegram API settings.
+3. Wait for Docker health, successful Telegram polling and the wheel relay. Production must also return HTTP 200 from its public admin health endpoint.
+4. Verify the new container and image IDs, retain the previous image for rollback and tag the live image. Automatically remove only the stopped container replaced by this deployment, by its original ID. Leave other containers, Docker volumes, session files and backups alone.
+
+If a replacement fails, the script restores the previous container and keeps the failed candidate for diagnosis. A cleanup error after promotion leaves the healthy bot running and returns an error. Check the reported container before retrying removal. Never use a global Docker prune for this.
+
+For a read-only check of the current services, run either command from the local checkout.
+
+```bash
+npm run deploy:dev -- --check
+npm run deploy:production -- --check
 ```
 
 ## Deploy to Dev
@@ -62,69 +67,19 @@ If the Telegram loading screen persists, check [dev health](https://raffle-wheel
 
 Dev uses `WHEEL_MAIN_APP=1` for [direct group launches](https://core.telegram.org/bots/webapps#launching-the-main-mini-app). The Main Mini App URL in BotFather must match `WHEEL_ORIGIN`, and `getMe.has_main_web_app` should be true. A bot without a configured Main Mini App can use `WHEEL_MAIN_APP=0` for private bot buttons.
 
-### 2. Stage a release from the checked dev commit
+### 2. Deploy the committed dev bot
 
 ```bash
-set -eo pipefail
-tag=$(git rev-parse --short=12 HEAD)
-git archive HEAD Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public wheel/build.mjs wheel/relay.js wheel/bridgeAuth.mjs wheel/wrangler.jsonc |
-  ssh unraid-cf "set -e; cd /mnt/user/appdata/raffle-bot-dev; mkdir -p releases; mkdir releases/$tag; cd releases/$tag; tar -xf -; docker build -t raffle-wheel-dev:$tag ."
+npm run deploy:dev
 ```
 
-### 3. Replace the dev container on Unraid
-
-Run in Bash on the dev host with `tag` set to the staged release. The two application credentials enable live search. The session belongs to the dev bot and is stored separately from the database. The API service supplies only the application ID and hash.
-
-```bash
-set -euo pipefail
-cd /mnt/user/appdata/raffle-bot-dev
-umask 077
-test -s .wheel.env
-image=raffle-wheel-dev:${tag:?set the release tag}
-docker image inspect "$image" >/dev/null
-mkdir -p wheel-session wheel-backups
-mkdir "wheel-backups/$tag"
-docker stop -t 45 raffle-bot-dev
-cp -a data/raffle.db* "wheel-backups/$tag/"
-docker rename raffle-bot-dev "raffle-bot-dev-before-$tag"
-docker update --restart=no "raffle-bot-dev-before-$tag"
-docker run -d --name raffle-bot-dev --restart unless-stopped \
-  --env-file .env --env-file .wheel.env \
-  --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -E '^TELEGRAM_API_(ID|HASH)=') \
-  -e WHEEL_SESSION_FILE=/session/bot -e ADMIN_PORT=8787 \
-  -v "$PWD/data:/data" -v "$PWD/wheel-session:/session" \
-  --log-opt max-size=10m --log-opt max-file=3 "$image"
-```
-
-### 4. Verify
-
-Allow at least one Telegram long poll for health to turn green. Check both the container and relay before tagging the release.
-
-```bash
-docker exec raffle-bot-dev wget -qO- http://127.0.0.1:8787/health
-docker exec raffle-bot-dev sh -c 'wget -qO- "$WHEEL_ORIGIN/health"'
-docker image tag "$image" raffle-bot-dev
-```
-
-For rollback, stop the new container, disable its restart policy and rename it. Rename the retained container back to `raffle-bot-dev`, restore `--restart=unless-stopped` and start it. Keep the database backup for recovery. Only one process may poll the dev token at a time.
+This builds the current `dev` commit on Unraid and runs the health checks and cleanup above. Live member search uses the Telegram application ID and hash from the API service. Keep each bot's own session in its separate `wheel-session/` directory.
 
 ## Deploy to Production (Stable)
 
-### 1. Build the published stable commit
+### 1. Publish the production Mini App
 
-Run this from the repository after the tested changes reach `stable`. The build context comes from that commit, including the forum-topic and recurring-raffle modules. The image tag records the commit used for the build.
-
-```bash
-set -eo pipefail
-git fetch origin stable
-release_commit=$(git rev-parse origin/stable)
-git archive "$release_commit" Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts/load-simulate.js wheel/public/spin.js |
-  ssh unraid-cf "docker build -t raffle-bot:$release_commit -"
-```
-
-### 2. Publish the production Mini App
-
-Run from a clean checkout of the same release. The default Worker is dev. Production has a separate hostname, bot username, build directory, signing key and Durable Object.
+For Worker changes, run from a clean checkout of the published stable release. The default Worker is dev. Production has a separate hostname, bot username, build directory, signing key and Durable Object.
 
 ```bash
 cd wheel
@@ -137,56 +92,13 @@ Production signs each connection on the bot host. Keep the mode 0600 Ed25519 pri
 
 Set `WHEEL_BRIDGE_KEY_FILE=/session/bridge-private.pem` and `WHEEL_ORIGIN=https://raffle-wheel.dundermifflinserver.com` in the host's mode 0600 `.wheel.env`. Enable `WHEEL_MAIN_APP=1` only after confirming that @UltimateRaffleBot uses that URL in BotFather. Use `0` for private chat launches.
 
-### 3. Start the built image
-
-Production uses the private Telegram Bot API container on the `raffle-telegram-api` Docker network. Check that it is running before replacing the bot. A normal raffle bot deploy keeps the same API endpoint and does not require a Telegram session handoff.
+### 2. Deploy the published stable bot
 
 ```bash
-ssh unraid-cf bash -s -- "$release_commit" <<'REMOTE'
-set -euo pipefail
-umask 077
-cd /mnt/user/appdata/raffle-bot
-test -s .wheel.env
-test -s wheel-session/bridge-private.pem
-test "$(docker inspect --format '{{.State.Running}}' raffle-telegram-api)" = true
-test "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -Ec '^TELEGRAM_API_(ID|HASH)=.+')" = 2
-docker network inspect raffle-telegram-api >/dev/null
-release_image="raffle-bot:$1"
-docker image inspect "$release_image" >/dev/null
-mkdir -p wheel-session wheel-backups
-mkdir "wheel-backups/$1"
-docker stop -t 45 raffle-bot
-cp -a data/raffle.db* "wheel-backups/$1/"
-docker rename raffle-bot "raffle-bot-before-$1"
-docker update --restart=no "raffle-bot-before-$1"
-docker run -d --name raffle-bot --restart unless-stopped \
-  --network raffle-telegram-api --env-file .env --env-file .wheel.env \
-  --env-file <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' raffle-telegram-api | grep -E '^TELEGRAM_API_(ID|HASH)=') \
-  -e TELEGRAM_API_ROOT=http://raffle-telegram-api:8081 -e ADMIN_PORT=8787 \
-  -e WHEEL_SESSION_FILE=/session/bot -v "$PWD/wheel-session:/session" \
-  -v /mnt/user/appdata/raffle-bot/data:/data -p 8788:8787 \
-  --log-opt max-size=50m --log-opt max-file=1 "$release_image"
-REMOTE
+npm run deploy:production
 ```
 
-### 4. Verify and tag the healthy image
-
-Wait for the first successful long poll and the Docker health check.
-
-```bash
-set -e
-curl -fsS https://raffle-wheel.dundermifflinserver.com/health
-curl -fsS https://raffle-admin.dundermifflinserver.com/health
-ssh unraid-cf sh -s -- "$release_commit" <<'REMOTE'
-set -eu
-release_image="raffle-bot:$1"
-test "$(docker inspect --format '{{.State.Health.Status}}' raffle-bot)" = healthy
-test "$(docker inspect --format '{{.Image}}' raffle-bot)" = "$(docker image inspect --format '{{.Id}}' "$release_image")"
-docker tag "$release_image" raffle-bot:stable
-REMOTE
-```
-
-HTTP 200 confirms that the bot has successfully polled Telegram. See [Bot API handoffs](RECOVERY.md#bot-api-handoffs) before changing the API endpoint or starting the saved rollback container.
+This fetches `origin/stable`, builds that exact commit on Unraid, then runs the same rollout and cleanup. Production keeps the private Telegram Bot API endpoint on the `raffle-telegram-api` Docker network and port 8788 for the admin service. See [Bot API handoffs](RECOVERY.md#bot-api-handoffs) before changing the API endpoint.
 
 ## Quick Status Check
 ```bash
@@ -194,9 +106,16 @@ ssh unraid-cf "docker ps --filter name=raffle -a --format 'table {{.Names}}\t{{.
 curl -fsS https://raffle-admin.dundermifflinserver.com/health
 ```
 
-## Rollback Production
+## Rollback after a successful deployment
 
-Stop the new container, disable its restart policy and rename it. Rename the retained `raffle-bot-before-$release_commit` back to `raffle-bot`, restore `--restart=unless-stopped` and start it on the existing API network. Never run both pollers at once. Verify health before retagging the previous image. Preserve newer data and keep the stopped database snapshot in `wheel-backups/` for recovery. If the Mini App also requires rollback, select the matching production Worker version.
+Run the command for the affected environment. The deployment script uses the previous image, current environment files and current database. It verifies and cleans up the replacement in the same way. A configuration-only deployment of the same image leaves the prior image tag in place. Revert configuration changes separately if needed.
+
+```bash
+npm run deploy:dev -- --rollback
+npm run deploy:production -- --rollback
+```
+
+The rollback tags are `raffle-wheel-dev:previous` and `raffle-bot:previous`. Each is established on the first successful change of image through this script. If there is no previous image, rollback stops before touching the live bot. Keep the database snapshots for recovery. If the Mini App also needs rollback, select the matching Worker version.
 
 ## Environment Variables (.env)
 

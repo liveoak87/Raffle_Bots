@@ -7,6 +7,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
+    "deploy:dev": "bash scripts/deploy-bot.sh dev",
+    "deploy:production": "bash scripts/deploy-bot.sh production",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"

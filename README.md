@@ -49,6 +49,8 @@ does not consume further input while that prompt still cannot be delivered.
 
 ### 2a. Run with Docker (Recommended for Unraid / Servers)
 
+For updates to the existing Unraid dev and production bots, follow [the deployment guide](DEPLOY.md#container-lifecycle). The deployment commands check the replacement and remove the stopped container automatically. The setup below is for a new installation.
+
 ```bash
 git clone https://github.com/liveoak87/Raffle_Bots.git
 cd Raffle_Bots

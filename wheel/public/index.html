@@ -21,6 +21,9 @@
       <symbol id="gift" viewBox="0 0 24 24">
         <path d="M3 8h18v5H3zM5 13v8h14v-8M12 8v13M12 8C3 8 5 2 8 3c2 0 3 3 4 5 1-2 2-5 4-5 3-1 5 5-4 5Z" />
       </symbol>
+      <symbol id="shuffleIcon" viewBox="0 0 24 24">
+        <path d="M3 6h2.5c4 0 4 4 6.5 6s3 6 7 6h2m-3-3 3 3-3 3M3 18h2.5c2.2 0 3.3-1.4 4.3-3M14 9c1.2-2 2.4-3 5-3h2m-3-3 3 3-3 3" />
+      </symbol>
     </svg>
     <main>
       <header>
@@ -66,6 +69,7 @@
               <circle cx="12" cy="12" r="3"/>
             </svg>
             <span></span>
+            <span id="shuffleCount" role="status" hidden></span>
           </div>
           <button id="unlock" hidden>Tap for sound</button>
           <ol id="prizes" hidden></ol>
@@ -144,6 +148,9 @@
             <p role="alert" id="error" hidden></p>
             <p id="hint"></p>
             <div class="row">
+              <button id="shuffle" class="primary secondary shuffle" hidden>
+                <svg aria-hidden="true"><use href="#shuffleIcon" /></svg>Shuffle
+              </button>
               <button id="action" class="primary" disabled>Invite group</button>
               <button id="respin" class="primary" hidden>Respin</button>
             </div>
@@ -158,7 +165,16 @@
       <p id="confirmBody"></p>
       <div id="roundOptions" hidden>
         <label>Exclude previous winners<input type="checkbox" id="excludeWinners" checked /></label>
-        <button id="addNames" aria-controls="extras" aria-expanded="false">+ Add more names</button>
+        <div class="row roundTools">
+          <button id="addNames" aria-controls="extras" aria-expanded="false">+ Add names</button>
+          <button id="roundShuffle" class="shuffle" aria-controls="roundOrder">
+            <svg aria-hidden="true"><use href="#shuffleIcon" /></svg>Shuffle
+          </button>
+        </div>
+        <div id="orderPreview" hidden>
+          <p id="orderLabel" role="status"></p>
+          <ol id="roundOrder" aria-label="Wheel order"></ol>
+        </div>
         <div id="extras" hidden>
           <div id="extraList"></div>
         </div>

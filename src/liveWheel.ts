@@ -21,6 +21,7 @@ export interface Wheel {
   cancelled_ms: number | null;
   previous_id: string | null;
   round: number;
+  shuffle_count: number;
   raffle_id: number | null;
   roster: string;
   tag: number;
@@ -118,10 +119,37 @@ function followup(id: string) {
     .get(id) as Wheel | undefined;
 }
 
-export function prepareRespin(w: Wheel, excludeWinners = true, additions: Slice[] = []) {
+// Shuffle positions, keeping each name, account and weight together. Retry the
+// identity permutation so that even a two-person wheel changes on every tap.
+export function shuffleOrder(rows: Slice[], previous = rows.map((_, i) => i)) {
+  if (rows.length < 2) throw new WheelError("You need at least two names to shuffle.");
+  const order = previous.slice();
+  const differentNames = rows.some((entry) => entry.name !== rows[0].name);
+  do {
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+  } while (order.every((index, i) =>
+    differentNames ? rows[index].name === rows[previous[i]].name : index === previous[i],
+  ));
+  return order;
+}
+
+export function shuffleWheel(w: Wheel) {
+  if (!w.message_id || w.raffle_id || w.start_ms || w.cancelled_ms)
+    throw new WheelError("Only an invited name wheel can be shuffled before the spin.", 409);
+  const rows = roster(w);
+  const shuffled = shuffleOrder(rows).map((i) => rows[i]);
+  const change = db.getDb().prepare(
+    `UPDATE live_wheels SET roster=?, shuffle_count=shuffle_count+1
+     WHERE id=? AND start_ms IS NULL AND cancelled_ms IS NULL AND shuffle_count=?`,
+  ).run(JSON.stringify(shuffled), w.id, w.shuffle_count);
+  if (!change.changes) throw new WheelError("The wheel changed. Try again.", 409);
+}
+
+export function respinEntries(w: Wheel, excludeWinners: boolean, additions: Slice[]) {
   const { all, won } = respinPool(w);
-  const existing = followup(w.id);
-  if (existing?.message_id) return existing;
   const rows = excludeWinners ? all.filter((entry) => !won(entry)) : all;
   for (const entry of additions) {
     if (excludeWinners && won(entry))
@@ -132,15 +160,21 @@ export function prepareRespin(w: Wheel, excludeWinners = true, additions: Slice[
   }
   if (!rows.length) throw new WheelError("Add a name or include previous winners.");
   if (rows.length > 500) throw new WheelError("Use up to 500 names per wheel.");
+  return rows;
+}
+
+export function prepareRespin(w: Wheel, rows: Slice[], shuffles: number) {
+  const existing = followup(w.id);
+  if (existing?.message_id) return existing;
   // Failed invitations can be corrected and retried under the same id. The
   // invitation lock protects this id until Telegram accepts the new list.
-  if (existing) return { ...existing, roster: JSON.stringify(rows) };
+  if (existing) return { ...existing, roster: JSON.stringify(rows), shuffle_count: shuffles };
   const id = randomBytes(18).toString("base64url");
   db.getDb()
     .prepare(
       `INSERT INTO live_wheels
-    (id,chat_id,thread_id,host_id,host_name,title,prize,roster,tag,verify,previous_id,round,created_ms)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    (id,chat_id,thread_id,host_id,host_name,title,prize,roster,tag,verify,previous_id,round,shuffle_count,created_ms)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     )
     .run(
       id,
@@ -155,6 +189,7 @@ export function prepareRespin(w: Wheel, excludeWinners = true, additions: Slice[
       w.verify,
       w.id,
       w.round + 1,
+      shuffles,
       Date.now(),
     );
   return wheelById(id)!;
@@ -173,12 +208,14 @@ export function cancelWheel(id: string) {
 
 // The expiry worker, manual draw and Mini App all enter here. Never await between
 // checking eligibility, saving the only outcome and scheduling its announcement.
-export function commitSpin(id: string, now = Date.now()): Wheel {
+export function commitSpin(id: string, now = Date.now(), expectedShuffles?: number): Wheel {
   return db.getDb().transaction(() => {
     const w = wheelById(id);
     if (w?.cancelled_ms) throw new WheelError("This wheel was cancelled.", 410);
     if (!w?.message_id) throw new WheelError("Invite the group first.");
     if (w.start_ms) return w;
+    if (expectedShuffles !== undefined && expectedShuffles !== w.shuffle_count)
+      throw new WheelError("The order changed. Check the wheel and try again.", 409);
     const raffle = w.raffle_id ? db.getRaffleById(w.raffle_id) : undefined;
     if (w.raffle_id && raffle?.status !== "open") throw new WheelError("This raffle is closed.");
     const entries = roster(w, raffle);
@@ -232,6 +269,7 @@ export function wheelView(w: Wheel, host: boolean, now = Date.now()) {
     title: raffle?.title || w.title || "Wheel draw",
     prize: raffle ? parsePrizes(raffle).join(" · ") : w.prize,
     round: w.round,
+    shuffles: w.shuffle_count,
     nextId: next?.message_id ? next.id : undefined,
     // Older open WebViews still display this default before they reload.
     remaining: host && done && !raffle && w.posted && !next?.message_id ? defaultRemaining(w) : undefined,

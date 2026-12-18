@@ -259,6 +259,7 @@ function migrateDatabase(): void {
     cancelled_ms: "INTEGER",
     previous_id: "TEXT",
     round: "INTEGER NOT NULL DEFAULT 1",
+    shuffle_count: "INTEGER NOT NULL DEFAULT 0",
   })) {
     if (!wheelColumns.includes(key)) getDb().exec(`ALTER TABLE live_wheels ADD COLUMN ${key} ${type}`);
   }

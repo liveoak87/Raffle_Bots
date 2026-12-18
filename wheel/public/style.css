@@ -203,6 +203,12 @@ small {
   font-variant-numeric: tabular-nums;
 }
 #audience svg { color: #75eaca; width: 18px }
+#shuffleCount {
+  border-left: 1px solid #ffffff38;
+  padding-left: 9px;
+  margin-left: 3px;
+  color: #ffda87;
+}
 #award {
   max-width: 95%;
   display: flex;
@@ -386,13 +392,28 @@ dialog h2 { font-size: 21px }
 #confirmBody { font-size: 15px; margin: 10px 0; overflow-wrap: anywhere }
 #roundOptions label { border-top: 1px solid var(--edge) }
 #roundOptions input[type="checkbox"] { flex: none }
-#addNames {
+.roundTools { margin: 5px 0 12px; align-items: stretch }
+.roundTools button {
+  flex: 1;
   background: var(--soft);
   border-radius: 12px;
-  display: block;
-  margin: 5px 0 12px;
-  width: 100%;
+  padding: 6px;
 }
+.shuffle { display: flex; align-items: center; justify-content: center; gap: 7px }
+.shuffle svg { width: 18px; height: 18px }
+#orderLabel { font-size: 13px; font-variant-numeric: tabular-nums }
+#roundOrder {
+  display: flex;
+  gap: 14px;
+  list-style: none;
+  padding: 0 0 8px;
+  margin: 6px 0 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#roundOrder li { display: flex; gap: 6px; align-items: center; flex: none }
+#roundOrder .avatar { width: 25px; height: 25px; font-size: 12px }
+#roundOrder .name { max-width: 138px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #extras { margin-bottom: 10px }
 #extraList { max-height: 23dvh }
 #roundHint:not(:empty), #roundError { margin-top: 8px; overflow-wrap: anywhere }

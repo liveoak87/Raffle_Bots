@@ -8,7 +8,10 @@ import {
   cancelWheel,
   commitSpin,
   prepareRespin,
+  respinEntries,
   respinPool,
+  shuffleOrder,
+  shuffleWheel,
   wheelById,
   wheelView,
   WheelError,
@@ -78,6 +81,7 @@ async function verifyRoster(api: Api, chatId: number, entries: Slice[]) {
 }
 
 type SubmittedEntry = { name: string; ticket?: string };
+type ShufflePreview = { order: number[]; count: number; proof: string };
 type WheelRequest = {
   id: string;
   initData: string;
@@ -91,6 +95,8 @@ type WheelRequest = {
   entries?: SubmittedEntry[];
   additions?: SubmittedEntry[];
   excludeWinners?: boolean;
+  preview?: ShufflePreview;
+  shuffles?: number;
   watching?: boolean;
   tag?: boolean;
   verify?: boolean;
@@ -243,9 +249,9 @@ export function createWheelApi(api: Api, botName: string, token: string) {
       }
       db.getDb()
         .prepare(
-          "UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=?,host_name=?,title=?,prize=? WHERE id=?",
+          "UPDATE live_wheels SET message_id=?,roster=?,tag=?,verify=?,host_id=?,host_name=?,title=?,prize=?,shuffle_count=? WHERE id=?",
         )
-        .run(messageId, w.roster, w.tag, w.verify, hostId, w.host_name, w.title, w.prize, w.id);
+        .run(messageId, w.roster, w.tag, w.verify, hostId, w.host_name, w.title, w.prize, w.shuffle_count, w.id);
       // Save the invitation before pinning. Retrying a failed pin must never
       // send a second message. Only the pin requests an alert when enabled.
       if (pin) {
@@ -317,13 +323,36 @@ export function createWheelApi(api: Api, botName: string, token: string) {
             })),
           };
         }
-        case "respin":
-          w = prepareRespin(w, req.excludeWinners !== false, parseEntries(w, req.additions ?? [], 0));
+        case "shuffleRespin":
+        case "respin": {
+          const rows = respinEntries(w, req.excludeWinners !== false, parseEntries(w, req.additions ?? [], 0));
+          // Bind a private preview to this exact pool, including linked accounts.
+          // Going back leaves no draft or changes to the finished wheel.
+          const sign = (order: number[], count: number) =>
+            createHmac("sha256", token)
+              .update(JSON.stringify(["wheel-shuffle", req.id, rows, order, count]))
+              .digest("base64url");
+          const { preview } = req;
+          if (preview && (!Array.isArray(preview.order) || preview.order.length !== rows.length ||
+              preview.proof !== sign(preview.order, preview.count)))
+            throw new WheelError("The names changed. Shuffle again.", 409);
+          const count = preview?.count ?? 0;
+          if (req.action === "shuffleRespin") {
+            const order = shuffleOrder(rows, preview?.order);
+            return { order, count: count + 1, proof: sign(order, count + 1) };
+          }
+          w = prepareRespin(w, preview ? preview.order.map((i) => rows[i]) : rows, count);
           notice = await invite(w, req, userId);
+          break;
+        }
+        case "shuffle":
+          if (req.shuffles !== undefined && req.shuffles !== w.shuffle_count)
+            throw new WheelError("The order changed. Check the wheel and try again.", 409);
+          shuffleWheel(w);
           break;
         case "spin":
           if (!w.start_ms && w.verify) await verifyRoster(api, w.chat_id, JSON.parse(w.roster));
-          commitSpin(w.id);
+          commitSpin(w.id, Date.now(), req.shuffles ?? w.shuffle_count);
           break;
         default:
           throw new WheelError("Unknown action.");

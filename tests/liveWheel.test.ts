@@ -276,6 +276,101 @@ describe("live Telegram wheels", () => {
     expect(await call(id, "state", 3)).not.toHaveProperty("viewers", expect.any(Number));
   });
 
+  it("lets the host shuffle three times before spinning and keeps the same order in the replay", async () => {
+    const r = raffle();
+    const { id } = newWheel(chat, 22, 1);
+    expect(await call(id, "shuffle")).toMatchObject({ status: 409 });
+    const imports = await call(id, "import", 1, { sources: [r.id] });
+    if (!("matches" in imports)) throw Error("missing participants");
+    const first = await call(id, "invite", 1, { entries: imports.matches, verify: true });
+    if (!("entries" in first)) throw Error("missing invitation");
+    const original = JSON.parse(wheelById(id)!.roster);
+    for (let i = 0; i < 3; i++) {
+      const order = i % 2 ? first.entries : first.entries.slice().reverse();
+      const expected = { phase: "waiting", entries: order, shuffles: i + 1 };
+      expect(await call(id, "shuffle", 1, { shuffles: i })).toMatchObject(expected);
+      expect(await call(id, "state", 2)).toMatchObject({ ...expected, host: false });
+      expect(wheelById(id)!.outcomes).toBeNull();
+    }
+    expect(JSON.parse(wheelById(id)!.roster)).toEqual(original.reverse());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await call(id, "shuffle", 1, { shuffles: 2 })).toMatchObject({ status: 409 });
+    expect(await call(id, "spin", 1, { shuffles: 2 })).toMatchObject({ status: 409 });
+    expect(await call(id, "spin", 1, { shuffles: 3 })).toMatchObject({ phase: "spinning" });
+    const saved = wheelById(id)!;
+    expect(await call(id, "shuffle")).toMatchObject({ status: 409 });
+    const scene = replayScene(saved);
+    expect(scene.entries).toEqual(first.entries.slice().reverse());
+    vi.setSystemTime(saved.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    expect(send.mock.calls.at(-1)?.[1]).toContain("tg://user?id=" + original[scene.index].userId);
+    expect(await call(id, "shuffle")).toMatchObject({ status: 409 });
+    expect(replayScene(wheelById(id)!)).toEqual(scene);
+  });
+
+  it("previews shuffled respins privately, preserves additions and restarts each round's count", async () => {
+    const { id } = newWheel(chat, null, 1);
+    await call(id, "invite", 1, { entries: names });
+    const spin = commitSpin(id);
+    vi.setSystemTime(spin.reveal_ms!);
+    await announceWheel(api, "testbot", id);
+    const previous = wheelById(id)!;
+    const remaining = names[1 - replayScene(previous).index];
+    expect(await call(id, "shuffleRespin")).toMatchObject({ status: 400 });
+    const additions = [{ name: "Chris" }, { name: "Jay" }];
+    expect(await call(id, "shuffleRespin", 2, { additions })).toMatchObject({ status: 403 });
+    const eligible = [remaining, ...additions];
+    let preview;
+    let order = [0, 1, 2];
+    for (let count = 1; count <= 3; count++) {
+      const result = await call(id, "shuffleRespin", 1, { additions, preview });
+      if (!("order" in result)) throw Error("missing preview");
+      expect(result.count).toBe(count);
+      expect(result.order).not.toEqual(order);
+      expect(result.order.slice().sort()).toEqual([0, 1, 2]);
+      order = result.order;
+      preview = result;
+    }
+    expect(wheelById(id)).toEqual(previous);
+    expect(db.getDb().prepare("SELECT count(*) n FROM live_wheels").get()).toEqual({ n: 1 });
+    expect(await call(id, "respin", 1, { additions, preview: { ...preview, count: 12 } })).toMatchObject({ status: 409 });
+    expect(await call(id, "respin", 1, { additions, preview: { ...preview, order: [0, 0, 0] } })).toMatchObject({ status: 409 });
+    expect(await call(id, "respin", 1, { additions, preview, excludeWinners: false })).toMatchObject({ status: 409 });
+    expect(await call(id, "respin", 1, { additions: [{ name: "Charlie" }, additions[1]], preview }))
+      .toMatchObject({ status: 409 });
+    expect(send).toHaveBeenCalledTimes(2);
+    const next = await call(id, "respin", 1, { additions, preview });
+    if (!("entries" in next)) throw Error("missing next round");
+    const entries = order.map((i) => ({ ...eligible[i], weight: 1 }));
+    expect(await call(next.id, "state", 2)).toMatchObject({ round: 2, entries, shuffles: 3 });
+    const mixed = await call(next.id, "shuffle", 1, { shuffles: 3 });
+    if (!("entries" in mixed)) throw Error("missing shuffle");
+    expect(mixed.shuffles).toBe(4);
+    expect(mixed.entries).not.toEqual(entries);
+    const second = commitSpin(next.id);
+    expect(replayScene(second).entries).toEqual(mixed.entries);
+    vi.setSystemTime(second.reveal_ms!);
+    await announceWheel(api, "testbot", second.id);
+    expect(await call(second.id, "respin", 1, { excludeWinners: false })).toMatchObject({ round: 3, shuffles: 0 });
+    expect(wheelById(id)).toEqual(previous);
+  });
+
+  it("rejects spectators, other admins, revoked hosts, cancellations and live raffle lists", async () => {
+    const { id } = newWheel(chat, 22, 1);
+    await call(id, "invite", 1, { entries: names });
+    status.set(3, "administrator");
+    for (const user of [2, 3]) expect(await call(id, "shuffle", user)).toMatchObject({ status: 403 });
+    status.set(1, "member");
+    expect(await call(id, "shuffle")).toMatchObject({ status: 403 });
+    status.set(1, "creator");
+    expect(wheelById(id)!.shuffle_count).toBe(0);
+    await call(id, "cancel");
+    expect(await call(id, "shuffle")).toMatchObject({ status: 410 });
+    const linked = newWheel(chat, 22, 1, raffle().id);
+    await call(linked.id, "invite");
+    expect(await call(linked.id, "shuffle")).toMatchObject({ status: 409 });
+  });
+
   it("brings back earlier winners on request, accepts new names and excludes every winner again", async () => {
     const { id } = newWheel(chat, 22, 1);
     await call(id, "invite", 1, { entries: names, prize: "Book" });

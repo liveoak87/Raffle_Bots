@@ -68,6 +68,65 @@ describe("raffle lifecycle audit", () => {
     expect(formerViewer.reply).not.toHaveBeenCalled();
   });
 
+  it("keeps multiline /active titles and their links together when a group spans replies", async () => {
+    vi.stubEnv("BOT_OWNER_ID", "10");
+    db.upsertBotGroup(GROUP, "Clubs & Teams", "administrator");
+    for (let i = 1; i <= 48; i++) {
+      const r = raffle({ title: `Draw ${i}\n\n🎁 <prize> & more` });
+      db.updateRaffleMessageId(r.id, 100 + i);
+    }
+    const ctx = context("");
+    const sending = commands.handleActive(ctx);
+    await vi.runAllTimersAsync();
+    await sending;
+
+    const pages: string[] = ctx.reply.mock.calls.map(([text]: [string]) => text);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages[0]).toContain("Active Raffles: 48 across 1 group");
+    for (const page of pages) {
+      expect(page.length).toBeLessThanOrEqual(3900);
+      expect(page).toContain("<b>📍 Clubs &amp; Teams</b>");
+      expect(page).toContain("🎟");
+      expect(page.match(/<b>/g)?.length).toBe(page.match(/<\/b>/g)?.length);
+    }
+    expect(pages.join("").match(/🎟 <b>/g)).toHaveLength(48);
+    for (let i = 1; i <= 48; i++) {
+      const title = `🎟 <b>Draw ${i}\n\n🎁 &lt;prize&gt; &amp; more</b>`;
+      const link = `<a href="https://t.me/c/4491315719/${100 + i}">view</a>`;
+      expect(pages.some(page => page.includes(`${title} — 0 entries — no end time (${link})`))).toBe(true);
+    }
+  });
+
+  it("retries an /active formatting rejection as plain text with a usable link", async () => {
+    vi.stubEnv("BOT_OWNER_ID", "10");
+    const r = raffle({ title: "Prize <A> & friends" });
+    db.updateRaffleMessageId(r.id, 432);
+    const ctx = context("");
+    ctx.reply.mockRejectedValueOnce({ error_code: 400, description: "Bad Request: can't parse entities" });
+    await commands.handleActive(ctx);
+    expect(ctx.reply).toHaveBeenCalledTimes(2);
+    const [text, options] = ctx.reply.mock.calls[1];
+    expect(text).toContain("Prize <A> & friends");
+    expect(text).toContain("https://t.me/c/4491315719/432");
+    expect(text).not.toContain("<b>");
+    expect(options).not.toHaveProperty("parse_mode");
+  });
+
+  it("does not send duplicate /active replies after an ambiguous network failure", async () => {
+    vi.stubEnv("BOT_OWNER_ID", "10");
+    raffle();
+    const ctx = context("");
+    ctx.reply.mockRejectedValueOnce(new Error("timeout"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await commands.handleActive(ctx);
+      expect(ctx.reply).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("retains winners and a retryable announcement after a manual draw delivery failure", async () => {
     const r = raffle(); db.addEntry(r.id, 20, "entry", "Entrant");
     vi.mocked(sendWinnerPost).mockRejectedValue(new Error("network offline"));

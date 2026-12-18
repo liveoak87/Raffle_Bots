@@ -3135,6 +3135,24 @@ export async function handleMetrics(ctx: Context): Promise<void> {
   }
 }
 
+// Only retry explicit formatting rejections, where Telegram didn't deliver the page.
+async function sendActivePage(ctx: Context, html: string): Promise<void> {
+  const options = { link_preview_options: { is_disabled: true } };
+  try {
+    await ctx.reply(html, { ...options, parse_mode: "HTML" });
+  } catch (err) {
+    const error = err as { error_code?: number; description?: string } | null;
+    if (error?.error_code !== 400 || !/can't parse entities/i.test(error.description ?? "")) throw err;
+    // Strip our markup before decoding user text so literal tags in titles survive.
+    const plain = html
+      .replace(/<a href="([^"]+)">view<\/a>/g, "$1")
+      .replace(/<\/?[bi]>/g, "")
+      .replaceAll("&lt;", "<").replaceAll("&gt;", ">")
+      .replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+    await ctx.reply(plain, options);
+  }
+}
+
 // /active — List all active raffles across all groups for the owner or approved viewers in DMs.
 export async function handleActive(ctx: Context): Promise<void> {
   const userId = ctx.from?.id;
@@ -3154,18 +3172,19 @@ export async function handleActive(ctx: Context): Promise<void> {
     return;
   }
 
-  let totalRaffles = 0;
-  const sections: string[] = [];
+  const totalRaffles = groups.reduce((total, group) => total + group.raffles.length, 0);
+  const chunks: string[] = [];
+  let page = `📊 <b>Active Raffles: ${totalRaffles} across ${groups.length} group${groups.length === 1 ? "" : "s"}</b>`;
 
   for (const group of groups) {
     // Group names are maintained by incoming activity and the background refresh.
     // A status command should not block on one Telegram request per group.
     const groupTitle = db.getBotGroup(group.chat_id)?.title || `Chat ${group.chat_id}`;
 
-    let section = `<b>📍 ${escapeHtml(groupTitle)}</b>\n`;
+    const heading = `<b>📍 ${escapeHtml(groupTitle)}</b>\n`;
+    let prefix = "\n\n" + heading;
 
     for (const raffle of group.raffles) {
-      totalRaffles++;
       const entryCount = db.getEntryCount(raffle.id);
       const totalCount = raffle.referral_enabled ? db.getTotalEntryCount(raffle.id) : entryCount;
 
@@ -3190,23 +3209,25 @@ export async function handleActive(ctx: Context): Promise<void> {
           line += ` (<a href="${link}">view</a>)`;
         }
       }
-      section += line + "\n";
+      // Newlines can be part of bold titles. Break only between complete
+      // raffles and repeat the group heading when a page starts mid-group.
+      if (page.length + prefix.length + line.length > 3900) {
+        chunks.push(page);
+        page = "";
+        prefix = heading;
+      }
+      page += prefix + line;
+      prefix = "\n";
     }
-
-    sections.push(section);
   }
-
-  const header = `📊 <b>Active Raffles: ${totalRaffles} across ${groups.length} group${groups.length === 1 ? "" : "s"}</b>\n\n`;
-  const msg = header + sections.join("\n");
-
-  const chunks = chunkMessage(msg);
-  for (const chunk of chunks) {
+  chunks.push(page);
+  for (const [index, chunk] of chunks.entries()) {
+    if (index > 0) await new Promise((r) => setTimeout(r, 400));
     try {
-      await ctx.reply(chunk, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+      await sendActivePage(ctx, chunk);
     } catch (err) {
-      console.error("Active: failed to send chunk:", err);
+      console.error("Active: failed to send page", index + 1, (err as Error)?.message);
     }
-    if (chunks.length > 1) await new Promise((r) => setTimeout(r, 400));
   }
 }
 

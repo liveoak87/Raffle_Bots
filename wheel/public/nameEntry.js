@@ -2,8 +2,8 @@
 
 // The same editor moves into the respin dialog. Keep the text field active
 // across taps on Add, Clear and member results, without blocking list scrolling.
-function bindNameEntry(editor, input, addAsWritten) {
-  const actionFor = (event) => event.target.closest(".search button, #results button");
+function keepEntryFocus(editor, input, selector) {
+  const actionFor = (event) => event.target.closest(selector);
   function keepFocus(event) {
     if (event.button === 0 && document.activeElement === input && actionFor(event)) event.preventDefault();
   }
@@ -49,7 +49,10 @@ function bindNameEntry(editor, input, addAsWritten) {
     },
     { passive: false },
   );
+}
 
+function bindNameEntry(editor, input, addAsWritten) {
+  keepEntryFocus(editor, input, ".search button, #results button, #nameSources button");
   // Some phone keyboards send only beforeinput. Leave composition, pasted
   // lists and Shift+Enter alone, and use the same validation as the Add button.
   let newline = false;

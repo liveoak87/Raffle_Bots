@@ -24,6 +24,9 @@
       <symbol id="shuffleIcon" viewBox="0 0 24 24">
         <path d="M3 6h2.5c4 0 4 4 6.5 6s3 6 7 6h2m-3-3 3 3-3 3M3 18h2.5c2.2 0 3.3-1.4 4.3-3M14 9c1.2-2 2.4-3 5-3h2m-3-3 3 3-3 3" />
       </symbol>
+      <symbol id="uploadIcon" viewBox="0 0 24 24">
+        <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+      </symbol>
     </svg>
     <main>
       <header>
@@ -120,12 +123,14 @@
               <button type="button" id="addTyped" hidden>Add</button>
             </div>
             <div id="results" aria-live="polite" hidden></div>
-            <button id="import" aria-haspopup="dialog">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
-              </svg>
-              Import from recent raffles
-            </button>
+            <div class="row" id="nameSources">
+              <button id="bulkOpen" aria-haspopup="dialog">
+                <svg aria-hidden="true"><use href="#uploadIcon" /></svg>Bulk upload
+              </button>
+              <button id="import" aria-haspopup="dialog" aria-label="Import from recent raffles">
+                <svg aria-hidden="true"><use href="#people" /></svg>From raffles
+              </button>
+            </div>
             <div class="row" id="imported" role="status" hidden>
               <span></span><button id="undoImport">Undo</button>
             </div>
@@ -197,9 +202,35 @@
       <p id="importStatus" role="status"></p>
       <button id="confirmImport" class="primary" disabled>Import participants</button>
     </dialog>
+    <dialog id="bulk" aria-labelledby="bulkTitle">
+      <div class="row">
+        <h2 id="bulkTitle">Bulk upload</h2>
+        <button id="bulkClose" aria-label="Close">×</button>
+      </div>
+      <label id="chooseFile">
+        <input id="bulkFile" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain,text/tab-separated-values" />
+        <svg aria-hidden="true"><use href="#uploadIcon" /></svg>
+        <span>Choose a file<small>CSV, TXT or TSV · Up to 1 MB</small></span>
+      </label>
+      <div id="columnOptions" hidden>
+        <label id="columnRow">Name column<select id="nameColumn"></select></label>
+        <label>First row is a header<input type="checkbox" id="skipHeader" /></label>
+      </div>
+      <div class="row">
+        <label for="bulkList" id="listLabel">Or paste names</label>
+        <span id="spots"></span>
+      </div>
+      <textarea id="bulkList" rows="5" spellcheck="false" autocomplete="off" autocorrect="off"
+        placeholder="One name per line&#10;Alex Chen&#10;Jordan Smith&#10;Taylor"></textarea>
+      <label id="skipRow" hidden><span></span><input type="checkbox" id="skipDuplicates" checked /></label>
+      <p id="bulkStatus" role="status"></p>
+      <p id="bulkNote"></p>
+      <button id="bulkAdd" class="primary" disabled>Add names</button>
+    </dialog>
     <script src="/launch.js"></script>
     <script src="/spin.js"></script>
     <script src="/nameEntry.js"></script>
+    <script src="/bulkNames.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

@@ -17,7 +17,7 @@ let page = read("index.html").replace("{{BOT}}", bot).replace(
   () => "<style>" + read("style.css") + "</style>",
 );
 const hashes = [];
-for (const file of ["launch.js", "spin.js", "nameEntry.js", "app.js"]) {
+for (const file of ["launch.js", "spin.js", "nameEntry.js", "bulkNames.js", "app.js"]) {
   const code = read(file);
   const tag = '<script src="/' + file + '"></script>';
   if (!page.includes(tag) || /<\/script/i.test(code)) throw new Error("Cannot inline " + file);

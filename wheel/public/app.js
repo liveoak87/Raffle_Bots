@@ -339,6 +339,26 @@ function clearImportUndo() {
   imported = [];
   $("#imported").hidden = true;
 }
+function addBatch(batch, label) {
+  draft.push(...batch);
+  imported = batch;
+  removed = null;
+  resetSearch();
+  renderList();
+  $("#imported span").textContent = "Added " + batch.length + " " + label;
+  $("#imported").hidden = false;
+  haptic();
+}
+bindBulkNames(() => {
+  if (!state?.host || pending || linking || (!editing() && !roundSetup)) return;
+  return {
+    existing: [...carried(), ...draft].map(row => row.name),
+    excluded: roundSetup && $("#excludeWinners").checked
+      ? roundSetup.pool.filter(row => row.won).map(row => row.name) : [],
+    verify: roundSetup ? roundSetup.verify : $("#verify").checked,
+    limit: maxNames,
+  };
+}, names => addBatch(names.map(name => ({ name })), names.length === 1 ? "name" : "names"));
 $("#undoImport").onclick = () => {
   const batch = new Set(imported);
   draft = draft.filter((row) => !batch.has(row));
@@ -429,16 +449,8 @@ confirmImport.onclick = async () => {
       importStatus.textContent = "This would exceed 500 names. Choose fewer raffles.";
       return;
     }
-    draft.push(...batch);
-    imported = batch;
-    removed = null;
     picker.close();
-    resetSearch();
-    renderList();
-    $("#imported span").textContent =
-      "Added " + batch.length + (batch.length === 1 ? " linked member" : " linked members");
-    $("#imported").hidden = false;
-    haptic();
+    addBatch(batch, batch.length === 1 ? "linked member" : "linked members");
   } catch (err) {
     if (version === pickerVersion)
       importStatus.textContent = err.status ? err.message : "Import failed. Try again.";
@@ -500,7 +512,7 @@ function controls() {
     pending === "options" ? "Loading…" : state?.nextId ? "Open round " + (state.round + 1) : "Respin";
   action.classList.toggle("secondary", !again.hidden);
   $("details").hidden = !(state?.host && invite);
-  $("#import").hidden = !results.hidden;
+  $("#nameSources").hidden = !results.hidden;
   $("#notificationHint").textContent = !$("#notify").checked
     ? "Post the invitation quietly."
     : $("#pin").checked
@@ -800,7 +812,7 @@ function roundControls() {
   $("#roundShuffle").setAttribute("aria-busy", String(pending === "shuffleRespin"));
   roundOrder(rows);
   $("#back").disabled = $("#roundOptions").inert = !!pending;
-  $("#import").hidden = !results.hidden;
+  $("#nameSources").hidden = !results.hidden;
   $("#removed").hidden = !removed;
   $("#addNames").textContent = $("#extras").hidden
     ? draft.length

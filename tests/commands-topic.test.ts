@@ -9,6 +9,7 @@ describe("set raffle topic command", () => {
     vi.resetModules();
     db = await import("../src/database");
     db.initDatabase(":memory:");
+    db.upsertBotGroup(-1001, "Test Group", "administrator", "supergroup");
     commands = await import("../src/commands");
   });
 

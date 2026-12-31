@@ -1,6 +1,6 @@
 # Telegram Raffle Bot
 
-A Telegram bot for running raffles and giveaways in group chats. Features inline buttons for easy entry, multiple prizes per raffle, automatic draws with timed raffles, group membership requirements, participant export, and re-run capability.
+A Telegram bot for running raffles and giveaways in groups and broadcast channels. Features inline buttons for easy entry, multiple prizes per raffle, automatic draws with timed raffles, group membership requirements, participant export, and re-run capability.
 
 ## Features
 
@@ -32,7 +32,7 @@ Only one input workflow is active per user: raffle creation, editing, template
 creation, or a bug report. Starting another workflow replaces the previous one
 after access checks and successful delivery of the opening prompt. In private
 chat, `/cancel` stops the active setup; it never cancels a published raffle.
-Main Menu, Change Group, `/start` without a deep link, and `/manage` exit the setup.
+Main Menu, Switch Chat, `/start` without a deep link, and `/manage` exit the setup.
 Viewing history preserves it. All workflows expire after 30 minutes without input
 to that workflow; looking up state or pressing an old button does not extend it.
 Buttons belong to the specific session and prompt that displayed them. After a
@@ -117,11 +117,21 @@ npm start
 - The bot batches entry-count edits as participants enter and leave. Telegram displays the countdown locally using date-time entities (Bot API 9.5 or newer).
 - When the membership gate feature is used, the bot needs to verify whether a user is a member of a specific group before allowing them to enter.
 
+### Run a raffle in a channel
+
+1. Add the bot as a channel administrator and enable **Post Messages**. Enable **Edit Messages** for pinning and **Invite Users** for referral links if needed.
+2. Open the bot privately and send `/manage`. Select the channel marked 📣. A linked discussion group has its own settings and a separate button.
+3. If the channel is missing, tap **Refresh Groups & Channels** or **Find a Channel**. The latter lets you select an existing channel privately, even before its next post.
+4. Choose **Create Raffle** and finish setup in the private chat. Verify the channel name before tapping **Create**. Entrants use the buttons on the channel post. Draws and results go to the same channel.
+
+Channel owners and admins with **Post Messages** can manage raffles, subject to the owner's **Admin Access** settings. A role in the discussion group gives no access to the channel. To restrict entries to subscribers, set the channel itself as the required chat in the raffle options.
+
 ## Commands
 
 | Command | Description | Who Can Use |
 |---------|-------------|-------------|
-| `/newraffle` | Create a new raffle | Group admins |
+| `/manage` | Manage groups and channels privately | Authorized admins |
+| `/newraffle` | Create a new raffle | Authorized admins |
 | `/setraffletopic` | Save the current topic as the Command Central default | Group admins |
 | `/raffles` | List open raffles in this chat | Everyone |
 | `/draw [id]` | Draw winners for a raffle | Group admins |

@@ -232,7 +232,8 @@ export async function workflowMiddleware(ctx: Context, next: NextFunction): Prom
     return;
   }
   const startHome = command?.name === "start" && ctx.message?.text?.trim().split(/\s+/).length === 1;
-  if (privateChat && (startHome || command?.name === "manage" || data === "home_main" || data === "admin_groups")) {
+  const menuButton = data === "home_main" || data === "admin_groups" || data === "admin_find_channel";
+  if (privateChat && (startHome || command?.name === "manage" || menuButton)) {
     await endWorkflow(userId, "left_for_menu");
     return next();
   }

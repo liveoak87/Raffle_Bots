@@ -7,14 +7,16 @@ interface RecurringFailureApi {
 
 export function buildRecurringFailureMessage(
   templateName: string,
-  destinationName: string
+  destinationName: string,
+  isChannel = false
 ): string {
   return (
     `⚠️ Recurring raffle paused\n\n` +
     `“${templateName}” could not be posted to ${destinationName}. ` +
     `The failed raffle was removed and this recurring template was paused.\n\n` +
-    `Check that the saved topic is open, update the group’s raffle destination if needed, ` +
-    `then restart recurring from Templates.`
+    (isChannel
+      ? "Check the bot’s Post Messages permission in the channel, then restart recurring from Templates."
+      : "Check that the saved topic is open, update the group’s raffle destination if needed, then restart recurring from Templates.")
   );
 }
 
@@ -31,7 +33,7 @@ export async function handleRecurringPostFailure(
   try {
     await api.sendMessage(
       template.creator_id,
-      buildRecurringFailureMessage(template.name, destinationName)
+      buildRecurringFailureMessage(template.name, destinationName, db.getBotGroup(template.chat_id)?.chat_type === "channel")
     );
     return true;
   } catch {

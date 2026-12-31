@@ -1,8 +1,10 @@
 import { Bot } from "grammy";
+import type { ApiResponse } from "grammy/types";
 import { sequentialize } from "@grammyjs/runner";
 import * as wizard from "../src/wizard";
 import * as commands from "../src/commands";
 import * as db from "../src/database";
+import { channelUpdates } from "../src/botGroups";
 import { filterAndCleanRaffleCommands } from "../src/commandRegistry";
 import { getWorkflow, workflowMiddleware, workflowUpdateKeys } from "../src/workflowSessions";
 
@@ -19,11 +21,15 @@ export function workflowHarness() {
     blockCommands: false,
     interceptMessage: false,
   };
-  const info = { id: 1234, is_bot: true as const, first_name: "Test", username: "WorkflowTestBot" };
+  const info = {
+    id: 1234, is_bot: true as const, first_name: "Test", username: "WorkflowTestBot",
+    can_join_groups: true, can_read_all_group_messages: true, supports_inline_queries: false,
+    can_connect_to_business: false, has_main_web_app: false,
+  };
   const bot = new Bot("1234:offline-tests", { botInfo: info });
-  bot.api.config.use(async (_prev, method, payload) => {
+  bot.api.config.use(async (_prev, method, payload): Promise<ApiResponse<any>> => {
     const p = payload as Record<string, any>;
-    const call: Call = { method, payload: JSON.parse(JSON.stringify(p)) };
+    const call: Call = { method, payload: structuredClone(p) };
     calls.push(call);
     await settings.delay?.(method, p);
     if (settings.fail?.(method, p)) return { ok: false, error_code: 400, description: "Bad Request: test delivery failure" };
@@ -38,6 +44,7 @@ export function workflowHarness() {
     throw new Error(`Unexpected Telegram method: ${method}`);
   });
   bot.use(sequentialize(workflowUpdateKeys));
+  bot.use(channelUpdates);
   bot.use(filterAndCleanRaffleCommands);
   bot.use(workflowMiddleware);
   bot.use(async (ctx, next) => { if (settings.blockCommands && ctx.message?.text?.startsWith("/")) return; await next(); });
@@ -45,6 +52,7 @@ export function workflowHarness() {
   bot.command("newraffle", commands.handleNewRaffle);
   bot.command("setraffletopic", commands.handleSetRaffleTopic);
   bot.command("manage", commands.handleManage);
+  bot.on("message:chat_shared", commands.handleSharedChannel);
   bot.command("bugreport", commands.handleBugReport);
   bot.callbackQuery(/^admin_/, commands.handleAdminCallback);
   bot.callbackQuery(/^home_/, commands.handleHomeCallback);
@@ -74,7 +82,7 @@ export function workflowHarness() {
     await bot.handleUpdate({ update_id: ++id, message: { message_id: ++id, date: 1,
       from: { id: user, is_bot: false, first_name: "Test" },
       chat: chatId > 0 ? { id: chatId, type: "private", first_name: "Test" } : { id: chatId, type: "supergroup", title: "Test Group" },
-      text: value, message_thread_id: threadId, ...(threadId ? { reply_to_message: { message_id: threadId, date: 1, chat: { id: chatId, type: "supergroup" as const, title: "Test Group" }, forum_topic_created: { name: "New Raffles", icon_color: 0 } } } : {}), ...(value.startsWith("/") ? { entities: [{ type: "bot_command" as const, offset: 0, length: value.split(" ")[0].length }] } : {}) } });
+      text: value, message_thread_id: threadId, ...(threadId ? { reply_to_message: { reply_to_message: undefined, message_id: threadId, date: 1, chat: { id: chatId, type: "supergroup" as const, title: "Test Group" }, forum_topic_created: { name: "New Raffles", icon_color: 0 } } } : {}), ...(value.startsWith("/") ? { entities: [{ type: "bot_command" as const, offset: 0, length: value.split(" ")[0].length }] } : {}) } });
   }
   async function rawClick(data: string, messageId: number, user = USER, chatId = user) {
     await bot.handleUpdate({ update_id: ++id, callback_query: { id: String(++id), from: { id: user, is_bot: false, first_name: "Test" }, chat_instance: "test", data,

@@ -56,6 +56,7 @@ interface WizardState {
     | "options_required_group"
     | "options_referral_max";
   targetChatId: number;
+  isChannel?: boolean;
   targetThreadId: number | null;
   targetThreadName?: string | null;
   targetChatTitle: string;
@@ -235,7 +236,7 @@ export async function startRaffleWizardForGroup(
   if (!ctx.from || ctx.chat?.type !== "private") return false;
 
   if (!(await canManageGroup(ctx.api, groupChatId, ctx.from.id))) {
-    await ctx.reply("You do not have permission to manage raffles in that group.");
+    await ctx.reply("You do not have permission to manage raffles in that chat.");
     return false;
   }
 
@@ -247,12 +248,15 @@ export async function startRaffleWizardForGroup(
     } catch {}
   }
 
+  const isChannel = db.getBotGroup(groupChatId)?.chat_type === "channel";
+  if (isChannel) targetThreadId = null;
   const explicitThreadName = targetThreadId
     ? db.getForumTopicName(groupChatId, targetThreadId)
     : null;
   const state = applyGroupDefaults({
     step: "title",
     targetChatId: groupChatId,
+    isChannel,
     targetThreadId: targetThreadId ?? null,
     targetThreadName: explicitThreadName,
     targetChatTitle: resolvedTitle,
@@ -826,6 +830,7 @@ async function handleCustomTimeStep(
 // --- Options screen ---
 
 function formatWizardDestination(state: WizardState): string {
+  if (state.isChannel) return `📣 ${state.targetChatTitle} (Channel)`;
   if (!state.targetThreadId) return "General";
   return state.targetThreadName || "Selected topic";
 }
@@ -887,11 +892,12 @@ function buildOptionsText(state: WizardState): string {
 function buildOptionsKeyboard(state: WizardState): InlineKeyboard {
   const kb = new InlineKeyboard();
 
-  kb.text(
-    state.targetThreadId ? `📍 ${formatWizardDestination(state).slice(0, 48)}` : "📍 Destination: General",
-    "wiz_opt_destination"
-  );
-  kb.row();
+  if (!state.isChannel) {
+    kb.text(
+      state.targetThreadId ? `📍 ${formatWizardDestination(state).slice(0, 48)}` : "📍 Destination: General",
+      "wiz_opt_destination"
+    ).row();
+  }
 
   kb.text(
     state.description ? "📝 Edit Rules" : "📝 Add Rules",
@@ -2055,7 +2061,7 @@ async function createRaffleFromWizard(
 ): Promise<void> {
   if (!(await canManageGroup(ctx.api, state.targetChatId, state.userId))) {
     await retireRaffleWizard(state);
-    await ctx.reply("Your access to manage raffles in this group has been removed.");
+    await ctx.reply("You can no longer manage raffles here. Check your permissions and the bot’s posting rights.");
     return;
   }
   const error = scheduleError(state.endsAt, state.startsAt);
@@ -2121,11 +2127,13 @@ async function createRaffleFromWizard(
     db.deleteRaffle(raffle.id);
     await replyToRaffleWizard(ctx, state,
       `❌ Failed to post raffle to <b>${escapeHtml(state.targetChatTitle)}</b>.\n\n` +
-        `This can happen if:\n` +
+        (state.isChannel
+          ? "Check that the bot is a channel administrator with <b>Post Messages</b> enabled, then try Create again."
+          : `This can happen if:\n` +
         `• The topic/thread is closed\n` +
         `• The bot was removed from the group\n` +
         `• The bot doesn't have permission to post\n\n` +
-        `Check the group settings, change the Destination if needed, then try Create again.`,
+        `Check the group settings, change the Destination if needed, then try Create again.`),
       { parse_mode: "HTML", reply_markup: buildOptionsKeyboard(state) }
     );
     return;
@@ -2149,7 +2157,7 @@ async function createRaffleFromWizard(
 
   await ctx.reply(
     `✅ Raffle <b>${escapeHtml(raffle.title)}</b> has been posted to <b>${escapeHtml(state.targetChatTitle)}</b>` +
-      `${raffle.thread_id ? ` in ${escapeHtml(state.targetThreadName || "the selected topic")}` : " in General"}!`,
+      `${state.isChannel ? " (Channel)" : raffle.thread_id ? ` in ${escapeHtml(state.targetThreadName || "the selected topic")}` : " in General"}!`,
     { parse_mode: "HTML" }
   );
   await setupCleanup;

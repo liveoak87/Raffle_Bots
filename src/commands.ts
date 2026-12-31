@@ -4,7 +4,7 @@ import { wheelEnabled, wheelLaunch, wheelStart } from "./wheelTelegram";
 import { deliverOnce } from "./delivery";
 import * as fs from "fs";
 import * as path from "path";
-import { InlineKeyboard, InputFile } from "grammy";
+import { InlineKeyboard, InputFile, Keyboard } from "grammy";
 import type { Context } from "grammy";
 import * as db from "./database";
 import { parsePrizes } from "./types";
@@ -34,8 +34,9 @@ import {
 } from "./wizard";
 import { t, getLanguageName, getAvailableLanguages } from "./i18n";
 import { sendWheelSpin, sendRafflePost, editClosedBanner, sendWinnerPost } from "./banners";
-import { getForumTopicName, resolveTemplateThreadId } from "./forumTopics";
-import { getGroupManagementAccess, isGroupOwner } from "./access";
+import { getForumTopicName } from "./forumTopics";
+import { canPublishRaffles, getGroupManagementAccess, isGroupOwner } from "./access";
+import { recoverLinkedChannel, templateDestination, trackChannel } from "./botGroups";
 import { prepareWorkflowInput } from "./workflowSessions";
 import {
   decodeRerunDestination,
@@ -132,7 +133,7 @@ function formatDurationHuman(ms: number): string {
 
 function buildPrivateHomeKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
-    .text("🎛 Manage My Groups", "admin_groups").row()
+    .text("🎛 Manage Groups & Channels", "admin_groups").row()
     .text("🎟 My Active Entries", "home_entries").row()
     .text("🐛 Report a Bug", "home_bugreport").text("❓ Help", "home_help");
 }
@@ -140,7 +141,7 @@ function buildPrivateHomeKeyboard(): InlineKeyboard {
 async function showPrivateHome(ctx: Context): Promise<void> {
   const message =
     `🎟 <b>Raffle Bot</b>\n\n` +
-    `Choose what you want to do. Group setup and raffle management stay in this private chat.`;
+    `Set up raffles for your groups and channels here in private.`;
   const options = {
     parse_mode: "HTML" as const,
     reply_markup: buildPrivateHomeKeyboard(),
@@ -176,8 +177,8 @@ export async function handleStart(ctx: Context): Promise<void> {
 export async function handleHelp(ctx: Context): Promise<void> {
   await replyPrivately(ctx,
     `🎟 <b>Raffle Bot Help</b>\n\n` +
-      `<b>Group administration stays private.</b>\n` +
-      `Open the Admin Center, select a group where you are an admin, then use its buttons to create and manage raffles.\n\n` +
+      `<b>Raffle management stays private.</b>\n` +
+      `Open the Admin Center and choose a group or channel. For channels, give the bot <b>Post Messages</b> and make sure you can publish there too.\n\n` +
       `<b>Wizard options include:</b>\n` +
       `• 📝 Rules / description\n` +
       `• 👥 Max entries\n` +
@@ -193,7 +194,7 @@ export async function handleHelp(ctx: Context): Promise<void> {
       `• 🔗 Referral bonus entries\n\n` +
       `<b>Admin Center tools:</b>\n` +
       `Create, templates, draw, edit, cancel, re-run, export, history, stats, defaults, setup check, referrals, language, and timezone.\n\n` +
-      `<b>Note:</b> Group owners can choose whether all admins or only approved admins may manage raffles.\n` +
+      `<b>Note:</b> Owners can choose whether all eligible admins or only approved admins may manage raffles.\n` +
       `<b>Supported languages:</b> English, Espanol, Portugues, Русский, Francais, Deutsch`,
     {
       parse_mode: "HTML",
@@ -449,6 +450,7 @@ type AdminAction =
   | "timezone";
 
 const ADMIN_SCAN_BATCH_SIZE = 8;
+const CHANNEL_REQUEST_ID = 1;
 
 function buildAdminDashboardKeyboard(chatId: number, isOwner: boolean): InlineKeyboard {
   const keyboard = new InlineKeyboard()
@@ -467,28 +469,41 @@ function buildAdminDashboardKeyboard(chatId: number, isOwner: boolean): InlineKe
   }
   return keyboard
     .text("🐛 Report a Bug", `admin_bug_${chatId}`).row()
-    .text("↔️ Change Group", "admin_groups").text("🏠 Main Menu", "home_main");
+    .text("↔️ Switch Chat", "admin_groups").text("🏠 Main Menu", "home_main");
 }
 
 async function discoverAdminGroups(ctx: Context, userId: number): Promise<ReturnType<typeof db.getUserAdminGroups>> {
   db.clearUserAdminGroups(userId);
   const groups = db.getActiveBotGroups();
 
+  const tracked = new Set(groups.map(group => group.chat_id));
   for (let i = 0; i < groups.length; i += ADMIN_SCAN_BATCH_SIZE) {
     const batch = groups.slice(i, i + ADMIN_SCAN_BATCH_SIZE);
     await Promise.all(
       batch.map(async (group) => {
+        const member = await ctx.api.getChatMember(group.chat_id, userId).catch(() => undefined);
+        if (!member || !canPublishRaffles(member, group.chat_type)) return;
+        const role = member.status === "creator" ? "creator" : "administrator";
+        if (group.chat_type !== "channel") db.rememberUserAdminGroup(userId, group.chat_id, role);
+        // Only look up chat details for destinations the user manages.
         try {
-          const member = await ctx.api.getChatMember(group.chat_id, userId);
-          if (member.status === "administrator" || member.status === "creator") {
-            db.rememberUserAdminGroup(
-              userId,
-              group.chat_id,
-              member.status === "creator" ? "creator" : "administrator"
-            );
+          const chat = await ctx.api.getChat(group.chat_id);
+          if (chat.type === "channel") {
+            if (canPublishRaffles(member, "channel") && await trackChannel(ctx.api, ctx.me.id, chat)) {
+              db.rememberUserAdminGroup(userId, chat.id, role);
+            } else {
+              db.forgetUserAdminGroup(userId, chat.id);
+            }
+            return;
+          }
+          if (chat.is_direct_messages) db.removeBotGroup(group.chat_id);
+          const linked = await recoverLinkedChannel(ctx.api, ctx.me.id, chat);
+          if (linked && !tracked.has(linked)) {
+            tracked.add(linked);
+            await getGroupManagementAccess(ctx.api, linked, userId);
           }
         } catch {
-          // Telegram only guarantees this lookup when the bot can inspect members.
+          // An inaccessible link must not hide a verified discussion group.
         }
       })
     );
@@ -506,7 +521,7 @@ async function showAdminGroupPicker(
   action: AdminAction = "menu"
 ): Promise<void> {
   if (!ctx.from || ctx.chat?.type !== "private") {
-    await ctx.reply("Open my private chat to manage your groups.", {
+    await ctx.reply("Open my private chat to manage groups and channels.", {
       reply_markup: new InlineKeyboard().url("Open Admin Center", `https://t.me/${ctx.me.username}?start=manage`),
     });
     return;
@@ -515,23 +530,27 @@ async function showAdminGroupPicker(
   let statusMessage: Awaited<ReturnType<typeof ctx.reply>> | undefined;
   let groups = forceRefresh ? [] : db.getUserAdminGroups(ctx.from.id);
   if (groups.length === 0) {
-    statusMessage = await ctx.reply("Checking the groups where you are an admin...");
+    statusMessage = await ctx.reply("Checking your groups and channels…");
     groups = await discoverAdminGroups(ctx, ctx.from.id);
   }
 
   const keyboard = new InlineKeyboard();
   for (const group of groups.slice(0, 40)) {
     keyboard.text(
-      group.title || `Group ${group.chat_id}`,
+      group.chat_type === "channel" ? `📣 ${group.title || group.chat_id} (Channel)` : group.title || `Group ${group.chat_id}`,
       `admin_group_${action}_${group.chat_id}`
     ).row();
   }
-  keyboard.text("🔄 Refresh My Groups", `admin_refresh_${action}`).row();
+  keyboard.text("📣 Find a Channel", "admin_find_channel").row();
+  keyboard.text("🔄 Refresh Groups & Channels", `admin_refresh_${action}`).row();
   keyboard.text("🐛 Report a Bug", "home_bugreport").text("🏠 Main Menu", "home_main");
 
   const text = groups.length > 0
-    ? `<b>Select a group to manage</b>\n\nI found ${groups.length} group${groups.length === 1 ? "" : "s"} where you are an admin.`
-    : `<b>No admin groups found</b>\n\nThe bot must be a Telegram administrator in the group—not just a member—before it can verify your admin access.\n\nPromote the bot in the group's settings, then tap Refresh My Groups.`;
+    ? `<b>Select a group or channel to manage</b>\n\n` +
+      (groups.some(group => group.chat_type === "channel")
+        ? "📣 marks a channel. Its discussion group is listed separately if you manage both."
+        : "Missing a channel? Tap Find a Channel to check your posting permissions.")
+    : `<b>No groups or channels found</b>\n\nMake sure you and the bot are admins. For channels, both of you need <b>Post Messages</b>. The owner may also restrict raffle access.\n\nAfter updating permissions, tap Refresh Groups &amp; Channels.`;
   const options = { parse_mode: "HTML" as const, reply_markup: keyboard };
 
   if (statusMessage) {
@@ -541,24 +560,30 @@ async function showAdminGroupPicker(
   }
 }
 
-async function showAdminDashboard(ctx: Context, chatId: number): Promise<void> {
-  if (!ctx.from) return;
+const ADMIN_ACCESS_DENIED =
+  "You need admin access to this chat. For a channel, you and the bot must be able to post messages.";
+
+async function showAdminDashboard(ctx: Context, chatId: number, statusMessageId?: number): Promise<void> {
+  if (!ctx.from || ctx.chat?.type !== "private") return;
   const access = await getGroupManagementAccess(ctx.api, chatId, ctx.from.id);
   if (!access.allowed) {
-    await ctx.reply("You do not have permission to manage that group.");
+    if (statusMessageId) await ctx.api.editMessageText(ctx.chat.id, statusMessageId, ADMIN_ACCESS_DENIED);
+    else await ctx.reply(ADMIN_ACCESS_DENIED);
     return;
   }
   const group = db.getBotGroup(chatId);
-  let title = group?.title || "Selected Group";
-  try {
-    const chat = await ctx.api.getChat(chatId);
-    if ("title" in chat && chat.title) title = chat.title;
-  } catch {}
-
-  await ctx.reply(
-    `<b>${escapeHtml(title)} Admin Center</b>\n\nChoose what you want to manage. Everything stays in this private chat; only raffle posts and required results are sent to the group.`,
-    { parse_mode: "HTML", reply_markup: buildAdminDashboardKeyboard(chatId, access.isOwner) }
-  );
+  let title = group?.title || "Selected Chat";
+  if (!statusMessageId) {
+    const chat = await ctx.api.getChat(chatId).catch(() => undefined);
+    if (chat?.title) title = chat.title;
+  }
+  const text = `<b>${escapeHtml(title)} Admin Center</b>\n\n` +
+    (group?.chat_type === "channel"
+      ? "📣 Raffles and results will be published to this channel. Setup stays in this private chat."
+      : "Choose what you want to manage. Setup stays private. Raffles and results go to the group.");
+  const options = { parse_mode: "HTML" as const, reply_markup: buildAdminDashboardKeyboard(chatId, access.isOwner) };
+  if (statusMessageId) await ctx.api.editMessageText(ctx.chat.id, statusMessageId, text, options);
+  else await ctx.reply(text, options);
 }
 
 async function runAdminAction(
@@ -567,21 +592,21 @@ async function runAdminAction(
   chatId: number,
   rerunDestination?: RerunDestination
 ): Promise<void> {
-  if (!ctx.from) return;
+  if (!ctx.from || ctx.chat?.type !== "private") return;
+  if (action === "menu") return showAdminDashboard(ctx, chatId);
   const access = await getGroupManagementAccess(ctx.api, chatId, ctx.from.id);
   if (!access.allowed) {
-    await ctx.reply("You do not have permission to manage that group.");
+    await ctx.reply(ADMIN_ACCESS_DENIED);
     return;
   }
   const group = db.getBotGroup(chatId);
   const title = group?.title || "the group";
 
   switch (action) {
-    case "menu": return showAdminDashboard(ctx, chatId);
     case "create": await startRaffleWizardForGroup(ctx, chatId, title); return;
     case "raffles": await showOpenRafflesForChat(ctx, chatId); return;
     case "templates": await buildTemplateHub(ctx, chatId); return;
-    case "wheel": return wheelLaunch(ctx, chatId, db.getGroupDefaults(chatId)?.thread_id ?? null);
+    case "wheel": return wheelLaunch(ctx, chatId, group?.chat_type === "channel" ? null : db.getGroupDefaults(chatId)?.thread_id ?? null);
     case "draw": await showDrawForChat(ctx, chatId); return;
     case "edit": await showEditForChat(ctx, chatId); return;
     case "cancel": await showCancelForChat(ctx, chatId); return;
@@ -592,7 +617,7 @@ async function runAdminAction(
     case "defaults": await showDefaultsForChat(ctx, chatId); return;
     case "access":
       if (!access.isOwner) {
-        await ctx.reply("Only the Telegram group owner can change Admin Access.");
+        await ctx.reply("Only the Telegram chat owner can change Admin Access.");
         return;
       }
       await showAccessSettingsForChat(ctx, chatId);
@@ -608,6 +633,22 @@ export async function handleManage(ctx: Context): Promise<void> {
   await showAdminGroupPicker(ctx);
 }
 
+// A channel added before this feature may have no discussion group or recent
+// posts. Let the admin identify it privately, then verify both roles with Telegram.
+export async function handleSharedChannel(ctx: Context): Promise<void> {
+  const shared = ctx.message?.chat_shared;
+  if (!ctx.from || ctx.chat?.type !== "private" || shared?.request_id !== CHANNEL_REQUEST_ID) return;
+  const chat = await ctx.api.getChat(shared.chat_id).catch(() => undefined);
+  if (chat?.type !== "channel" || !(await trackChannel(ctx.api, ctx.me.id, chat).catch(() => false))) {
+    await ctx.reply("I couldn’t verify posting access. Add me as a channel admin with Post Messages enabled, then try again.", {
+      reply_markup: { remove_keyboard: true },
+    });
+    return;
+  }
+  const status = await ctx.reply("Checking your channel permissions…", { reply_markup: { remove_keyboard: true } });
+  await showAdminDashboard(ctx, chat.id, status.message_id);
+}
+
 export async function handleAdminCallback(ctx: Context): Promise<void> {
   const data = ctx.callbackQuery?.data;
   if (!data || !ctx.from) return;
@@ -619,6 +660,14 @@ export async function handleAdminCallback(ctx: Context): Promise<void> {
   }
   if (data === "admin_groups") {
     await showAdminGroupPicker(ctx);
+    return;
+  }
+  if (data === "admin_find_channel" && ctx.chat?.type === "private") {
+    await ctx.reply("Choose a channel where I’m already an admin. We both need permission to post. This won’t publish anything.", {
+      reply_markup: new Keyboard().requestChat("Choose a Channel", CHANNEL_REQUEST_ID, {
+        chat_is_channel: true, bot_is_member: true,
+      }).resized().oneTime(),
+    });
     return;
   }
   const bugMatch = data.match(/^admin_bug_(-?\d+)$/);
@@ -1519,7 +1568,8 @@ export async function handleRerunCallback(ctx: Context): Promise<void> {
       }
     }
 
-    const preferredThreadId = resolveRerunThread(destination, sourceRaffle.thread_id);
+    const isChannel = db.getBotGroup(chatId)?.chat_type === "channel";
+    const preferredThreadId = isChannel ? null : resolveRerunThread(destination, sourceRaffle.thread_id);
     let newRaffleId: number | null = null;
     let postedMessageId: number | null = null;
 
@@ -1590,6 +1640,7 @@ export async function handleRerunCallback(ctx: Context): Promise<void> {
         db.deleteRaffle(newRaffle.id);
         newRaffleId = null;
         await ctx.editMessageText(
+          isChannel ? "❌ The re-run could not be posted. Check the bot’s channel posting rights." :
           "❌ <b>The re-run could not be posted.</b>\n\nThe selected topic and the group’s General topic are not accepting posts. No raffle was created. Choose another raffle or open the destination topic and try again.",
           {
             parse_mode: "HTML",
@@ -1648,13 +1699,7 @@ export async function handleRerunCallback(ctx: Context): Promise<void> {
 /** Format template details for preview */
 function formatTemplateSummary(tmpl: ReturnType<typeof db.getTemplateById>): string {
   if (!tmpl) return "Template not found.";
-  const defaults = db.getGroupDefaults(tmpl.chat_id);
-  const resolvedThreadId = resolveTemplateThreadId(tmpl.thread_id, defaults?.thread_id);
-  const destinationName = resolvedThreadId
-    ? db.getForumTopicName(tmpl.chat_id, resolvedThreadId) ||
-      (defaults?.thread_id === resolvedThreadId ? defaults.thread_name : null) ||
-      "Saved raffle topic"
-    : "General";
+  const { label: destinationName } = templateDestination(tmpl.chat_id, tmpl.thread_id);
   let msg = "";
   msg += `📍 <b>Destination:</b> ${escapeHtml(destinationName)}\n`;
   msg += `📝 <b>Title:</b> ${escapeHtml(tmpl.title)}\n`;
@@ -1863,11 +1908,10 @@ export async function handleTemplateCallback(ctx: Context): Promise<void> {
       startsAt = startDate.toISOString().replace("T", " ").replace("Z", "").split(".")[0];
     }
 
-    const groupDefaults = db.getGroupDefaults(chatId);
-    const resolvedThreadId = resolveTemplateThreadId(tmpl.thread_id, groupDefaults?.thread_id);
+    const destination = templateDestination(chatId, tmpl.thread_id);
     const raffle = db.createRaffle({
       chat_id: chatId,
-      thread_id: resolvedThreadId,
+      thread_id: destination.threadId,
       creator_id: ctx.from.id,
       creator_name: displayName,
       title: tmpl.title,
@@ -1912,8 +1956,9 @@ export async function handleTemplateCallback(ctx: Context): Promise<void> {
     if (!msgId) {
       db.deleteRaffle(raffle.id);
       await ctx.reply(
-        `❌ The raffle could not be posted to its saved destination. ` +
-          `Check that the topic is open, or change the group’s raffle topic and try again.`
+        destination.isChannel
+          ? "❌ The raffle could not be posted. Check the bot’s channel posting rights."
+          : "❌ The raffle could not be posted to its saved destination. Check that the topic is open, or change the group’s raffle topic and try again."
       );
       return;
     }
@@ -1925,13 +1970,8 @@ export async function handleTemplateCallback(ctx: Context): Promise<void> {
       } catch {}
     }
 
-    const postedDestination = resolvedThreadId
-      ? db.getForumTopicName(chatId, resolvedThreadId) ||
-        (groupDefaults?.thread_id === resolvedThreadId ? groupDefaults.thread_name : null) ||
-        "the saved raffle topic"
-      : "General";
     await ctx.reply(
-      `✅ Raffle <b>${escapeHtml(raffle.title)}</b> posted to <b>${escapeHtml(postedDestination)}</b>.`,
+      `✅ Raffle <b>${escapeHtml(raffle.title)}</b> posted to <b>${escapeHtml(destination.label)}</b>.`,
       { parse_mode: "HTML" }
     );
 
@@ -2819,8 +2859,8 @@ export function buildStatsMessage(): string {
   let msg = `📊 <b>Bot Statistics</b>\n\n`;
 
   msg += `<b>Usage:</b>\n`;
-  msg += `  👥 Groups (total): <b>${allGroups.length}</b>\n`;
-  msg += `  🛡 Groups (admin): <b>${adminGroups.length}</b>\n`;
+  msg += `  👥 Groups and channels (total): <b>${allGroups.length}</b>\n`;
+  msg += `  🛡 Groups and channels (admin): <b>${adminGroups.length}</b>\n`;
   msg += `  🧑 Unique creators: <b>${stats.totalCreators}</b>\n`;
   msg += `  🎟 Unique participants: <b>${stats.totalParticipants}</b>\n\n`;
 
@@ -2838,7 +2878,7 @@ export function buildStatsMessage(): string {
   msg += `  📝 Entries: <b>${stats.entriesLast7Days}</b>\n`;
 
   if (adminGroups.length > 0) {
-    msg += `\n<b>🛡 Admin Groups:</b>\n`;
+    msg += `\n<b>🛡 Admin Groups and Channels:</b>\n`;
     for (const g of adminGroups) {
       msg += `  • ${escapeHtml(g.title)}\n`;
     }
@@ -2970,7 +3010,7 @@ export async function handleHealth(ctx: Context): Promise<void> {
 
   msg += `<b>📊 Activity</b>\n`;
   msg += `  Active raffles: ${stats.activeRaffles}\n`;
-  msg += `  Tracked groups: ${groups.length} (${adminCount} admin / ${memberCount} member)\n\n`;
+  msg += `  Tracked groups and channels: ${groups.length} (${adminCount} admin / ${memberCount} member)\n\n`;
 
   msg += `<b>📣 Announcements</b>\n`;
   msg += `  Pending: ${health.totalUnannounced}\n`;
@@ -3385,7 +3425,7 @@ async function showAccessSettingsForChat(
   edit = false
 ): Promise<void> {
   if (!ctx.from || !(await isGroupOwner(ctx.api, chatId, ctx.from.id))) {
-    const message = "Only the Telegram group owner can change Admin Access.";
+    const message = "Only the Telegram chat owner can change Admin Access.";
     if (ctx.callbackQuery) {
       await ctx.answerCallbackQuery({ text: message, show_alert: true });
     } else {
@@ -3403,10 +3443,12 @@ async function showAccessSettingsForChat(
     (mode === "selected_admins"
       ? `Allowed administrators: <b>${selectedCount}</b>\n\n`
       : "\n") +
-    `<b>All Admins</b> lets every Telegram administrator manage the bot.\n` +
-    `<b>Owner Only</b> restricts management to the group owner.\n` +
+    (group?.chat_type === "channel"
+      ? "<b>All Admins</b> lets channel admins with Post Messages manage raffles. Selected admins also need this right.\n"
+      : "<b>All Admins</b> lets every Telegram administrator manage the bot.\n") +
+    `<b>Owner Only</b> restricts management to the chat owner.\n` +
     `<b>Selected Admins</b> lets the owner approve specific administrators.\n\n` +
-    `<i>The group owner always retains access.</i>`;
+    `<i>The owner always retains access.</i>`;
   const options = {
     parse_mode: "HTML" as const,
     reply_markup: buildAccessSettingsKeyboard(chatId, mode),
@@ -3418,7 +3460,7 @@ async function showAccessSettingsForChat(
 async function showSelectedAdminsForChat(ctx: Context, chatId: number): Promise<void> {
   if (!ctx.from || !(await isGroupOwner(ctx.api, chatId, ctx.from.id))) {
     await ctx.answerCallbackQuery({
-      text: "Only the Telegram group owner can choose allowed admins.",
+      text: "Only the Telegram chat owner can choose allowed admins.",
       show_alert: true,
     });
     return;
@@ -3433,8 +3475,9 @@ async function showSelectedAdminsForChat(ctx: Context, chatId: number): Promise<
     );
     return;
   }
+  const chatType = db.getBotGroup(chatId)?.chat_type ?? "group";
   const selectable = administrators.filter(
-    (member) => member.status === "administrator" && !member.user.is_bot
+    (member) => member.status === "administrator" && !member.user.is_bot && canPublishRaffles(member, chatType)
   );
   const allowed = new Set(db.getSelectedGroupAdminIds(chatId));
   const keyboard = new InlineKeyboard();
@@ -3504,8 +3547,9 @@ export async function handleAccessCallback(ctx: Context): Promise<void> {
       await ctx.answerCallbackQuery({ text: "I couldn't refresh the administrator list.", show_alert: true });
       return;
     }
+    const chatType = db.getBotGroup(chatId)?.chat_type ?? "group";
     const target = administrators.find(
-      (member) => member.status === "administrator" && member.user.id === targetUserId && !member.user.is_bot
+      (member) => member.status === "administrator" && member.user.id === targetUserId && !member.user.is_bot && canPublishRaffles(member, chatType)
     );
     if (!target) {
       await ctx.answerCallbackQuery({ text: "That user is no longer a group administrator.", show_alert: true });
@@ -3528,8 +3572,9 @@ export async function handleAccessCallback(ctx: Context): Promise<void> {
 function formatGroupDefaults(chatId: number): string {
   const d = db.getGroupDefaults(chatId);
   const line = (label: string, value: string) => `  ${label}: <b>${escapeHtml(value)}</b>\n`;
-  let msg = `⚙️ <b>Group Raffle Defaults</b>\n\n`;
-  msg += line("Raffle destination", d?.thread_id ? (d.thread_name || "Saved raffle topic") : "General (not set)");
+  const channel = db.getBotGroup(chatId)?.chat_type === "channel";
+  let msg = `⚙️ <b>${channel ? "Channel" : "Group"} Raffle Defaults</b>\n\n`;
+  if (!channel) msg += line("Raffle destination", d?.thread_id ? (d.thread_name || "Saved raffle topic") : "General (not set)");
   msg += line("Winners", d?.max_winners ? String(d.max_winners) : "ask each time");
   msg += line("Duration", d?.duration_minutes ? formatDurationHuman(d.duration_minutes * 60000) : "ask each time");
   msg += line("Max entries", d?.max_entries ? String(d.max_entries) : "no default");
@@ -3555,8 +3600,11 @@ function buildDefaultsKeyboard(chatId: number): InlineKeyboard {
   const topicButtonLabel = displayedTopicName
     ? `📍 Topic: ${displayedTopicName}`
     : "📍 Set Raffle Topic";
-  return new InlineKeyboard()
-    .text(topicButtonLabel, callback("pick_topic")).text("🧹 Clear Topic", callback("clear_topic")).row()
+  const keyboard = new InlineKeyboard();
+  if (db.getBotGroup(chatId)?.chat_type !== "channel") {
+    keyboard.text(topicButtonLabel, callback("pick_topic")).text("🧹 Clear Topic", callback("clear_topic")).row();
+  }
+  return keyboard
     .text("🏆 Winners", callback("pick_winners")).text("⏰ Duration", callback("pick_duration")).row()
     .text("👥 Max Entries", callback("pick_max")).row()
     .text("👁 Toggle Hidden", callback("toggle_anon")).text("📌 Toggle Pin", callback("toggle_pin")).row()
@@ -3721,7 +3769,12 @@ async function showSetupCheckForChat(ctx: Context, chatId: number): Promise<void
     if (member.status === "administrator") {
       msg += `Delete messages: ${member.can_delete_messages ? "✅" : "⚠️ missing"}\n`;
       msg += `Invite links: ${member.can_invite_users ? "✅" : "⚠️ missing"}\n`;
-      msg += `Pin messages: ${member.can_pin_messages ? "✅" : "⚠️ missing"}\n`;
+      if (db.getBotGroup(chatId)?.chat_type === "channel") {
+        msg += `Post messages: ${member.can_post_messages ? "✅" : "⚠️ missing"}\n`;
+        msg += `Edit and pin messages: ${member.can_edit_messages ? "✅" : "⚠️ missing"}\n`;
+      } else {
+        msg += `Pin messages: ${member.can_pin_messages ? "✅" : "⚠️ missing"}\n`;
+      }
       msg += `Manage chat: ${member.can_manage_chat ? "✅" : "⚠️ missing"}\n`;
     }
   } catch {

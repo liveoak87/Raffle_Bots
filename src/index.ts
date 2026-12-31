@@ -12,6 +12,7 @@ import { finishOpenPostEdits, pruneRenderedPosts, refreshOpenRafflePost } from "
 import { createGroupThrottle, createTelegramHealth, POLLING_OPTIONS, TELEGRAM_API_TIMEOUT_SECONDS, telegramRetry } from "./telegramTransport";
 import { run, sequentialize } from "@grammyjs/runner";
 import { initDatabase } from "./database";
+import { channelUpdates, refreshBotGroup, templateDestination } from "./botGroups";
 import * as db from "./database";
 import { logger } from "./logger";
 import { workflowMiddleware, workflowUpdateKeys } from "./workflowSessions";
@@ -31,6 +32,7 @@ import {
   handleStart,
   handleHelp,
   handleManage,
+  handleSharedChannel,
   handleHomeCallback,
   handleAdminCallback,
   handleAccessCallback,
@@ -94,7 +96,6 @@ import type { Raffle } from "./types";
 import { t } from "./i18n";
 import { encodeRerunDestination } from "./rerun";
 import { handleRecurringPostFailure } from "./recurring";
-import { resolveTemplateThreadId } from "./forumTopics";
 import { rememberForumTopicFromMessage } from "./topicCache";
 import {
   handleWinnersCallback,
@@ -215,6 +216,7 @@ bot.api.config.use(async (prev, method, payload, signal) => {
 // Wizard state belongs to a user, including when a group command opens a DM.
 // Serialize both keys so a delayed group start cannot overwrite newer DM state.
 bot.use(sequentialize(workflowUpdateKeys));
+bot.use(channelUpdates);
 
 // Foreign bot commands stop here before rate limiting, metrics, group tracking,
 // routing, or cleanup. ctx.me is the identity returned by Telegram getMe.
@@ -326,10 +328,10 @@ bot.use(async (ctx, next) => {
     const title = ctx.chat.title || "";
     const existing = db.getBotGroup(chatId);
     if (!existing) {
-      db.upsertBotGroup(chatId, title, "member");
+      db.upsertBotGroup(chatId, title, "member", ctx.chat.type);
     } else if (title && existing.title !== title) {
       // Update title if it changed
-      db.upsertBotGroup(chatId, title, existing.bot_status);
+      db.upsertBotGroup(chatId, title, existing.bot_status, ctx.chat.type);
     }
 
     // Keep a saved default's label current when Telegram sends a topic rename
@@ -425,7 +427,7 @@ bot.use(async (ctx, next) => {
         parse_mode: "HTML",
         reply_markup: new InlineKeyboard()
           .text("Continue", callbackData).row()
-          .text("Choose Another Group", "admin_groups"),
+          .text("Switch Chat", "admin_groups"),
       }
     );
   } catch {
@@ -527,6 +529,8 @@ bot.callbackQuery(/^twiz_opt_/, handleTmplOptionsCallback);
 bot.on("callback_query:data", async (ctx) => {
   await ctx.answerCallbackQuery();
 });
+
+bot.on("message:chat_shared", handleSharedChannel);
 
 // --- Detect forwarded raffle posts and reply with redirect ---
 bot.on("message", async (ctx, next) => {
@@ -1127,19 +1131,10 @@ async function checkRecurringTemplates(): Promise<void> {
         startsAt = startDate.toISOString().replace("T", " ").replace("Z", "").split(".")[0];
       }
 
-      const groupDefaults = db.getGroupDefaults(template.chat_id);
-      const resolvedThreadId = resolveTemplateThreadId(
-        template.thread_id,
-        groupDefaults?.thread_id
-      );
-      const resolvedDestinationName = resolvedThreadId
-        ? db.getForumTopicName(template.chat_id, resolvedThreadId) ||
-          (groupDefaults?.thread_id === resolvedThreadId ? groupDefaults.thread_name : null) ||
-          "the saved raffle topic"
-        : "General";
+      const destination = templateDestination(template.chat_id, template.thread_id);
       const raffle = db.createRaffle({
         chat_id: template.chat_id,
-        thread_id: resolvedThreadId,
+        thread_id: destination.threadId,
         creator_id: template.creator_id,
         creator_name: "Recurring Raffle",
         title: template.title,
@@ -1196,7 +1191,7 @@ async function checkRecurringTemplates(): Promise<void> {
             bot.api,
             template,
             raffle.id,
-            resolvedDestinationName
+            destination.label
           );
           console.error(
             `Recurring raffle post failed for template ${template.id}; template paused` +
@@ -1216,7 +1211,7 @@ async function checkRecurringTemplates(): Promise<void> {
           bot.api,
           template,
           raffle.id,
-          resolvedDestinationName
+          destination.label
         );
         if (!notified) {
           console.error(`Failed to notify creator for paused recurring template ${template.id}`);
@@ -1399,10 +1394,10 @@ bot.on("my_chat_member", async (ctx) => {
 
   // Track bot's group membership
   if (newStatus === "administrator") {
-    db.upsertBotGroup(chatId, chatTitle, "administrator");
+    db.upsertBotGroup(chatId, chatTitle, "administrator", update.chat.type);
     console.log(`Bot promoted to admin in "${chatTitle}" (${chatId})`);
   } else if (newStatus === "member") {
-    db.upsertBotGroup(chatId, chatTitle, "member");
+    db.upsertBotGroup(chatId, chatTitle, "member", update.chat.type);
     console.log(`Bot is member in "${chatTitle}" (${chatId})`);
   } else if (newStatus === "left" || newStatus === "kicked") {
     // Before removing, check if there are active or unannounced raffles tied to this chat
@@ -1472,7 +1467,7 @@ bot.on("my_chat_member", async (ctx) => {
     newStatus === "administrator"
       ? `<b>🚀 Get started:</b> Open my private chat, choose Admin Center, then select ${escapeHtml(chatTitle)}. All setup and management stays out of the group chat.`
       : `<b>⚠️ One setup step remains:</b> Promote me to a Telegram administrator in ${escapeHtml(chatTitle)}. As a regular member, I can't reliably verify which users are group admins, so this group won't appear in the Admin Center yet.\n\n` +
-        `<b>After promoting me:</b> Open my private chat, choose Admin Center, and tap Refresh My Groups.`;
+        `<b>After promoting me:</b> Open my private chat, choose Admin Center, and tap Refresh Groups &amp; Channels.`;
   const adminCenterButtonLabel =
     newStatus === "administrator"
       ? "Open Admin Center"
@@ -1538,30 +1533,6 @@ bot.catch((err) => {
 
 // --- Seed bot_groups on startup ---
 
-// Refresh a group's title and bot status. NEVER removes groups —
-// if we can't reach the group, we just skip it and keep the old data.
-// Groups are only removed via the my_chat_member handler when the bot is explicitly kicked.
-async function refreshGroup(
-  botId: number,
-  chatId: number,
-  title: string
-): Promise<"refreshed" | "skipped"> {
-  try {
-    const chat = await bot.api.getChat(chatId) as unknown as Record<string, unknown>;
-    const chatTitle = chat.title ? String(chat.title) : title;
-    const member = await bot.api.getChatMember(chatId, botId);
-    if (member.status === "administrator" || member.status === "member") {
-      db.upsertBotGroup(chatId, chatTitle, member.status);
-      return "refreshed";
-    }
-    // Bot was kicked/left but don't remove — keep historical record
-    return "skipped";
-  } catch {
-    // API error (rate limit, timeout, network) — keep the group as-is
-    return "skipped";
-  }
-}
-
 async function seedBotGroups(): Promise<void> {
   const botId = bot.botInfo.id;
 
@@ -1572,7 +1543,7 @@ async function seedBotGroups(): Promise<void> {
     const BATCH_SIZE = 3;
     for (let i = 0; i < existing.length; i += BATCH_SIZE) {
       await Promise.all(
-        existing.slice(i, i + BATCH_SIZE).map((g) => refreshGroup(botId, g.chat_id, g.title))
+        existing.slice(i, i + BATCH_SIZE).map((g) => refreshBotGroup(bot.api, botId, g.chat_id, g.title))
       );
       if (i + BATCH_SIZE < existing.length) {
         await new Promise((r) => setTimeout(r, 1_000));
@@ -1587,7 +1558,7 @@ async function seedBotGroups(): Promise<void> {
       let recovered = 0;
       for (let i = 0; i < missingIds.length; i += BATCH_SIZE) {
         const results = await Promise.all(
-          missingIds.slice(i, i + BATCH_SIZE).map((id) => refreshGroup(botId, id, ""))
+          missingIds.slice(i, i + BATCH_SIZE).map((id) => refreshBotGroup(bot.api, botId, id, ""))
         );
         recovered += results.filter((r) => r === "refreshed").length;
         if (i + BATCH_SIZE < missingIds.length) {
@@ -1611,7 +1582,7 @@ async function seedBotGroups(): Promise<void> {
   const BATCH_SIZE = 3;
   for (let i = 0; i < chatIds.length; i += BATCH_SIZE) {
     const results = await Promise.all(
-      chatIds.slice(i, i + BATCH_SIZE).map((id) => refreshGroup(botId, id, ""))
+      chatIds.slice(i, i + BATCH_SIZE).map((id) => refreshBotGroup(bot.api, botId, id, ""))
     );
     added += results.filter((r) => r === "refreshed").length;
     if (i + BATCH_SIZE < chatIds.length) {
@@ -1809,6 +1780,7 @@ async function main(): Promise<void> {
 
   const allowedUpdates = [
     "message",
+    "channel_post",
     "callback_query",
     "inline_query",
     "my_chat_member",

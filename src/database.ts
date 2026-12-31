@@ -143,6 +143,8 @@ export function initDatabase(dbPath: string): Database.Database {
 
     CREATE TABLE IF NOT EXISTS bot_groups (
       chat_id INTEGER PRIMARY KEY,
+      chat_type TEXT NOT NULL DEFAULT 'group',
+      channel_can_post INTEGER NOT NULL DEFAULT 0,
       title TEXT NOT NULL DEFAULT '',
       bot_status TEXT NOT NULL DEFAULT 'member' CHECK(bot_status IN ('member', 'administrator')),
       added_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -268,6 +270,12 @@ function migrateDatabase(): void {
 
   if (!botGroupsColumns.includes("timezone")) {
     getDb().exec("ALTER TABLE bot_groups ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
+  }
+  if (!botGroupsColumns.includes("chat_type")) {
+    getDb().exec("ALTER TABLE bot_groups ADD COLUMN chat_type TEXT NOT NULL DEFAULT 'group'");
+  }
+  if (!botGroupsColumns.includes("channel_can_post")) {
+    getDb().exec("ALTER TABLE bot_groups ADD COLUMN channel_can_post INTEGER NOT NULL DEFAULT 0");
   }
   if (!userAdminGroupColumns.includes("admin_role")) {
     getDb().exec(
@@ -1617,6 +1625,8 @@ export function getAllGroupChatIds(): number[] {
 
 export interface BotGroup {
   chat_id: number;
+  chat_type: "group" | "supergroup" | "channel";
+  channel_can_post: number;
   title: string;
   bot_status: "member" | "administrator";
   /** IANA timezone (e.g. "America/New_York"). Defaults to "UTC". */
@@ -1625,19 +1635,27 @@ export interface BotGroup {
   updated_at: string;
 }
 
-export function upsertBotGroup(chatId: number, title: string, botStatus: "member" | "administrator"): void {
+export function upsertBotGroup(
+  chatId: number,
+  title: string,
+  botStatus: BotGroup["bot_status"],
+  chatType: BotGroup["chat_type"] = "group",
+  channelCanPost = false
+): void {
   // Private chats have positive IDs, including legacy rows seen by refresh jobs.
   if (chatId >= 0) return;
   getDb()
     .prepare(
-      `INSERT INTO bot_groups (chat_id, title, bot_status, updated_at)
-       VALUES (?, ?, ?, datetime('now'))
+      `INSERT INTO bot_groups (chat_id, title, bot_status, chat_type, channel_can_post, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(chat_id) DO UPDATE SET
          title = excluded.title,
          bot_status = excluded.bot_status,
+         chat_type = excluded.chat_type,
+         channel_can_post = excluded.channel_can_post,
          updated_at = datetime('now')`
     )
-    .run(chatId, title, botStatus);
+    .run(chatId, title, botStatus, chatType, Number(channelCanPost));
 }
 
 export function getBotGroup(chatId: number): BotGroup | undefined {
@@ -1647,6 +1665,7 @@ export function getBotGroup(chatId: number): BotGroup | undefined {
 }
 
 export function removeBotGroup(chatId: number): void {
+  getDb().prepare("DELETE FROM user_admin_groups WHERE chat_id = ?").run(chatId);
   getDb().prepare("DELETE FROM bot_groups WHERE chat_id = ?").run(chatId);
 }
 
@@ -1772,6 +1791,7 @@ export function getUserAdminGroups(userId: number): UserAdminGroup[] {
        JOIN bot_groups bg ON bg.chat_id = uag.chat_id
        LEFT JOIN group_access_settings gas ON gas.chat_id = bg.chat_id
        WHERE uag.user_id = ?
+         AND (bg.chat_type != 'channel' OR (bg.bot_status = 'administrator' AND bg.channel_can_post = 1))
          AND (
            uag.admin_role = 'creator'
            OR COALESCE(gas.access_mode, 'all_admins') = 'all_admins'
